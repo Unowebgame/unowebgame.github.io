@@ -7,9 +7,9 @@
 import { MqttClient } from './mqtt.js';
 
 const BROKERS = [
-  'wss://test.mosquitto.org:8081/',
   'wss://broker.emqx.io:8084/mqtt',
-  'wss://broker.hivemq.com:8884/mqtt'
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/'
 ];
 
 export const MAX_PLAYERS = 8;
@@ -42,6 +42,7 @@ export class Room {
     this.actionHandlers = [];
     this.helloHandlers = [];
     this.reactionHandlers = [];
+    this.rtcHandlers = [];
     this.statusHandlers = [];
     this.client.onMessage((topic, payload) => this.handle(topic, payload));
     this.client.onStatus((status) => {
@@ -71,6 +72,14 @@ export class Room {
 
   onReact(fn) {
     this.reactionHandlers.push(fn);
+  }
+
+  onRtc(fn) {
+    this.rtcHandlers.push(fn);
+  }
+
+  sendRtc(payload) {
+    this.client.publish(`${this.base}/rtc`, JSON.stringify({ from: this.client.clientId, ...payload }));
   }
 
   connect() {
@@ -123,6 +132,8 @@ export class Room {
       this.helloHandlers.forEach((fn) => fn(data.from, data.name || 'Guest'));
     } else if (kind === 'react' && data.reaction && data.from !== this.client.clientId) {
       this.reactionHandlers.forEach((fn) => fn(data.from, data.reaction));
+    } else if (kind === 'rtc' && data.from && data.from !== this.client.clientId) {
+      this.rtcHandlers.forEach((fn) => fn(data.from, data));
     }
   }
 }

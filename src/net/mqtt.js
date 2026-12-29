@@ -36,6 +36,7 @@ export class MqttClient {
     this.connected = false;
     this.closed = false;
     this.attempt = 0;
+    this.urlIndex = 0;
     this.pingTimer = null;
     this.reconnectTimer = null;
     this.connectTimer = null;
@@ -81,15 +82,40 @@ export class MqttClient {
           const rejectFn = this.connectReject;
           this.connectResolve = null;
           this.connectReject = null;
+          this.abortAttempt();
           rejectFn(new Error('Connection timed out'));
         }
-      }, 9000);
+      }, 6500);
       this.openSocket();
     });
   }
 
+  // A socket that never settled (dead network, blocked port): drop it and move
+  // on to the next broker instead of waiting forever.
+  abortAttempt() {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch (err) {
+        /* ignore */
+      }
+    }
+    this.connected = false;
+    this.stopPing();
+    this.urlIndex = (this.urls.length > 0 ? this.urlIndex + 1 : 0) % Math.max(1, this.urls.length);
+    this.attempt += 1;
+    this.emitStatus('offline');
+    if (!this.closed) this.scheduleReconnect();
+  }
+
   openSocket() {
-    const url = this.urls[this.attempt % this.urls.length];
+    const url = this.urls[this.urlIndex % this.urls.length];
     this.buffer = new Uint8Array(0);
     this.emitStatus('connecting');
 
@@ -97,6 +123,7 @@ export class MqttClient {
     try {
       ws = new WebSocket(url, 'mqtt');
     } catch (err) {
+      this.urlIndex = (this.urlIndex + 1) % this.urls.length;
       this.scheduleReconnect();
       return;
     }
@@ -130,17 +157,22 @@ export class MqttClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      const wasConnected = this.connected;
       this.connected = false;
       this.stopPing();
       this.emitStatus('offline');
-      if (!this.closed) this.scheduleReconnect();
+      if (this.closed) return;
+      if (!wasConnected && this.urls.length > 1) {
+        this.urlIndex = (this.urlIndex + 1) % this.urls.length;
+      }
+      this.scheduleReconnect();
     };
   }
 
   scheduleReconnect() {
     if (this.closed) return;
     if (this.reconnectTimer) return;
-    const delay = Math.min(1000 * Math.pow(2, this.attempt), 8000);
+    const delay = Math.min(600 * Math.pow(1.6, this.attempt), 5000);
     this.attempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;

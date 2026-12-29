@@ -7,9 +7,12 @@ import {
   DIFFICULTY_LABELS,
   PLAYER_COUNTS,
   PLAYER_LABELS,
+  cleanName,
   loadDifficulty,
+  loadName,
   loadPlayers,
   saveDifficulty,
+  saveName,
   savePlayers
 } from '../game/settings.js';
 
@@ -41,13 +44,14 @@ export class BootScene extends Phaser.Scene {
     buildEmojiTextures(this);
 
     const linkedRoom = readRoomFromUrl();
-    if (linkedRoom) {
-      this.scene.start('Game', { mode: 'guest', code: linkedRoom });
-      return;
-    }
+    this.pendingJoin = linkedRoom ? { mode: 'guest', code: linkedRoom } : null;
 
     this.starting = false;
     this.codeEntryOpen = false;
+    this.nameEntryOpen = false;
+    this.nameWrap = null;
+    this.nameInputEl = null;
+    this.nameTarget = null;
     this.difficulty = loadDifficulty();
     this.playerCount = loadPlayers();
     this.codeWrap = null;
@@ -113,7 +117,7 @@ export class BootScene extends Phaser.Scene {
       strokeAlpha: 0.8,
       radius: 16,
       depth: 6,
-      onClick: () => this.startWith({ mode: 'host' })
+      onClick: () => this.openNameEntry({ mode: 'host' })
     });
 
     this.joinButton = makeButton(this, {
@@ -193,18 +197,26 @@ export class BootScene extends Phaser.Scene {
       .setDepth(6);
 
     this.input.keyboard.on('keydown-ENTER', () => {
-      if (!this.codeEntryOpen) this.startWith({ mode: 'solo' });
+      if (!this.codeEntryOpen && !this.nameEntryOpen) this.startWith({ mode: 'solo' });
     });
     this.input.keyboard.on('keydown-SPACE', () => {
-      if (!this.codeEntryOpen) this.startWith({ mode: 'solo' });
+      if (!this.codeEntryOpen && !this.nameEntryOpen) this.startWith({ mode: 'solo' });
     });
 
     this.scale.on('resize', this.layout, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.layout, this);
       this.removeCodeEntry();
+      this.removeNameEntry();
     });
     this.layout(this.scale.gameSize);
+    if (this.pendingJoin) this.openNameEntry(this.pendingJoin);
+  }
+
+  setMenuButtonsVisible(visible) {
+    this.soloButton.setVisible(visible);
+    this.createButton.setVisible(visible);
+    this.joinButton.setVisible(visible);
   }
 
   startWith(data) {
@@ -212,6 +224,7 @@ export class BootScene extends Phaser.Scene {
     this.starting = true;
     haptic('cardPlay');
     this.removeCodeEntry();
+    this.removeNameEntry();
     this.time.delayedCall(50, () => this.scene.start('Game', data));
   }
 
@@ -235,7 +248,7 @@ export class BootScene extends Phaser.Scene {
   // browsers often block window.prompt, and the soft keyboard needs a focused
   // input to open at all.
   openCodeEntry() {
-    if (this.starting || this.codeEntryOpen) return;
+    if (this.starting || this.codeEntryOpen || this.nameEntryOpen) return;
     this.codeEntryOpen = true;
     this.soloButton.setVisible(false);
     this.createButton.setVisible(false);
@@ -313,14 +326,12 @@ export class BootScene extends Phaser.Scene {
       return;
     }
     this.removeCodeEntry();
-    this.startWith({ mode: 'guest', code });
+    this.openNameEntry({ mode: 'guest', code });
   }
 
   closeCodeEntry() {
     this.removeCodeEntry();
-    this.soloButton.setVisible(true);
-    this.createButton.setVisible(true);
-    this.joinButton.setVisible(true);
+    this.setMenuButtonsVisible(true);
     this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
   }
 
@@ -329,6 +340,93 @@ export class BootScene extends Phaser.Scene {
     if (this.codeWrap && this.codeWrap.parentNode) this.codeWrap.parentNode.removeChild(this.codeWrap);
     this.codeWrap = null;
     this.codeInputEl = null;
+  }
+
+  // Every player names themselves before entering a room: the host when they
+  // create one, a guest when they join by link or by code.
+  openNameEntry(target) {
+    if (this.starting || this.nameEntryOpen || this.codeEntryOpen) return;
+    this.nameEntryOpen = true;
+    this.nameTarget = target || { mode: 'host' };
+    this.setMenuButtonsVisible(false);
+    const host = this.nameTarget.mode === 'host';
+    this.hint.setText(host ? 'Name for your table' : `Joining room ${this.nameTarget.code} — your name`);
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'position:fixed;left:50%;top:24%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;align-items:center;gap:12px;width:min(280px,82vw);';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 14;
+    input.setAttribute('autocapitalize', 'words');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocomplete', 'off');
+    input.spellcheck = false;
+    input.placeholder = 'Your name';
+    input.value = loadName();
+    input.style.cssText =
+      'width:100%;padding:14px 12px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:800 19px -apple-system,system-ui,sans-serif;text-align:center;outline:none;box-sizing:border-box;';
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.textContent = host ? 'Create room' : 'Join room';
+    okBtn.style.cssText =
+      'width:100%;padding:13px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 18px -apple-system,system-ui,sans-serif;cursor:pointer;';
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.textContent = 'Back';
+    backBtn.style.cssText =
+      'width:100%;padding:11px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 15px -apple-system,system-ui,sans-serif;cursor:pointer;';
+
+    wrap.appendChild(input);
+    wrap.appendChild(okBtn);
+    wrap.appendChild(backBtn);
+    document.body.appendChild(wrap);
+    this.nameWrap = wrap;
+    this.nameInputEl = input;
+
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.submitName();
+      }
+    });
+    okBtn.addEventListener('click', () => this.submitName());
+    backBtn.addEventListener('click', () => this.closeNameEntry());
+
+    setTimeout(() => {
+      try {
+        input.focus();
+      } catch (err) {
+        /* ignore */
+      }
+    }, 80);
+  }
+
+  submitName() {
+    const raw = (this.nameInputEl && this.nameInputEl.value) || '';
+    const target = this.nameTarget || { mode: 'host' };
+    const fallback = target.mode === 'host' ? 'Host' : 'Guest';
+    const name = cleanName(raw, fallback);
+    if (String(raw).trim()) saveName(name);
+    this.removeNameEntry();
+    this.startWith({ mode: target.mode, name, code: target.code });
+  }
+
+  closeNameEntry() {
+    this.removeNameEntry();
+    this.setMenuButtonsVisible(true);
+    this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
+  }
+
+  removeNameEntry() {
+    this.nameEntryOpen = false;
+    if (this.nameWrap && this.nameWrap.parentNode) this.nameWrap.parentNode.removeChild(this.nameWrap);
+    this.nameWrap = null;
+    this.nameInputEl = null;
+    this.nameTarget = null;
   }
 
   layout(gameSize) {

@@ -1,7 +1,14 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
 import { createGame, applyAction, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
-import { loadDifficulty, loadPlayers, loadVoiceMuted, saveVoiceMuted } from '../game/settings.js';
+import {
+  cleanName,
+  loadDifficulty,
+  loadPlayers,
+  loadVoiceMuted,
+  saveVoiceMuted
+} from '../game/settings.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
+import { VoiceChat } from '../net/voice.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
 import { buildEmojiTextures } from '../art/emoji.js';
 import { Sfx } from '../audio/sfx.js';
@@ -42,6 +49,7 @@ export class GameScene extends Phaser.Scene {
     this.code = data && data.code
       ? String(data.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
       : '';
+    this.myNameRaw = data && typeof data.name === 'string' ? data.name : '';
   }
 
   create() {
@@ -101,14 +109,7 @@ export class GameScene extends Phaser.Scene {
     this.chatDim = null;
     this.lastReactionAt = 0;
     this.voiceMuted = loadVoiceMuted();
-    this.activeVoice = null;
-    this.recorder = null;
-    this.recordStream = null;
-    this.recordChunks = null;
-    this.recordSend = false;
-    this.recordStartedAt = 0;
-    this.recordTimeout = null;
-    this.recordTick = null;
+    this.voice = null;
 
     this.pushGameHistory();
     this.buildScene();
@@ -238,23 +239,6 @@ export class GameScene extends Phaser.Scene {
       .setDepth(54)
       .setInteractive({ useHandCursor: true });
     this.voiceHit.on('pointerdown', () => this.toggleVoice());
-
-    this.recordBg = this.add.graphics().setDepth(65);
-    this.recordText = this.add
-      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '800', color: '#fff7e0' })
-      .setOrigin(0.5)
-      .setDepth(66);
-    this.recordHit = this.add
-      .rectangle(0, 0, 240, 44, 0, 0)
-      .setDepth(67)
-      .setInteractive({ useHandCursor: true });
-    this.recordHit.on('pointerdown', () => {
-      if (this.recorder) this.stopRecording(true);
-    });
-    this.recordBg.setVisible(false);
-    this.recordText.setVisible(false);
-    this.recordHit.setVisible(false);
-    this.recordShown = false;
 
     this.reactionHitList = [
       ...this.reactionButtons.map((b) => b.hit),
@@ -514,6 +498,11 @@ export class GameScene extends Phaser.Scene {
         this.helloEvent.remove();
         this.helloEvent = null;
       }
+      if (this.voice) {
+        const voice = this.voice;
+        this.voice = null;
+        voice.destroy();
+      }
       if (this.room) {
         const room = this.room;
         this.room = null;
@@ -523,41 +512,6 @@ export class GameScene extends Phaser.Scene {
       this.chatWrap = null;
       this.chatOpen = false;
       if (this.input.keyboard) this.input.keyboard.enabled = true;
-      if (this.recordTimeout) {
-        this.recordTimeout.remove();
-        this.recordTimeout = null;
-      }
-      if (this.recordTick) {
-        this.recordTick.remove();
-        this.recordTick = null;
-      }
-      if (this.recorder) {
-        this.recordSend = false;
-        try {
-          if (this.recorder.state !== 'inactive') this.recorder.stop();
-        } catch (err) {
-          /* ignore */
-        }
-        this.recorder = null;
-      }
-      if (this.recordStream) {
-        this.recordStream.getTracks().forEach((t) => {
-          try {
-            t.stop();
-          } catch (err) {
-            /* ignore */
-          }
-        });
-        this.recordStream = null;
-      }
-      if (this.activeVoice) {
-        try {
-          this.activeVoice.pause();
-        } catch (err) {
-          /* ignore */
-        }
-        this.activeVoice = null;
-      }
     });
   }
 
@@ -588,6 +542,10 @@ export class GameScene extends Phaser.Scene {
     this.room = new Room(this.code);
     this.myId = this.room.id;
     this.room.onReact((from, payload) => this.onRemoteReaction(from, payload));
+    this.voice = new VoiceChat(this.room, this.myId, {
+      muted: this.voiceMuted,
+      onChange: () => this.onVoiceChange()
+    });
     this.connecting = true;
     this.connectionLabel = 'Connecting…';
 
@@ -613,11 +571,11 @@ export class GameScene extends Phaser.Scene {
 
     if (this.mode === 'host') {
       this.mySeat = 0;
-      this.room.onHello((from) => this.onGuestHello(from));
+      this.room.onHello((from, name) => this.onGuestHello(from, name));
       this.room.onAction((from, action) => this.onGuestAction(from, action));
       this.openLobby();
       this.room.connect().catch(() => {
-        this.connectionLabel = 'Could not connect — check the internet.';
+        this.connectionLabel = 'Still connecting — check the internet.';
         this.render();
       });
       return;
@@ -629,7 +587,7 @@ export class GameScene extends Phaser.Scene {
     this.room.connect().then(() => {
       this.sendHello();
     }).catch(() => {
-      this.connectionLabel = 'Could not connect — check the internet.';
+      this.connectionLabel = 'Still connecting — check the internet.';
       this.render();
     });
     this.helloEvent = this.time.addEvent({
@@ -644,13 +602,13 @@ export class GameScene extends Phaser.Scene {
 
   sendHello() {
     if (!this.room || this.mode !== 'guest') return;
-    this.room.sendHello('Guest');
+    this.room.sendHello(cleanName(this.myNameRaw, 'Guest'));
   }
 
   openLobby() {
     const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
       ? this.state.seats.map((s) => ({ id: s.id, name: s.name }))
-      : [{ id: this.myId, name: 'Host' }];
+      : [{ id: this.myId, name: cleanName(this.myNameRaw, 'Host') }];
     this.state = {
       status: 'lobby',
       host: this.myId,
@@ -679,18 +637,26 @@ export class GameScene extends Phaser.Scene {
     this.room.publishState(this.state);
   }
 
-  onGuestHello(from) {
+  onGuestHello(from, name) {
     if (this.mode !== 'host' || !this.state) return;
     const seats = this.state.seats || [];
     if (seats.some((s) => s.id === from)) {
       this.publishState();
       return;
     }
-    if (this.state.status !== 'lobby') return;
-    if (seats.length >= MAX_PLAYERS) return;
-    seats.push({ id: from, name: `Guest ${seats.length + 1}` });
+    if (this.state.status === 'lobby' && seats.length < MAX_PLAYERS) {
+      let label = cleanName(name, `Guest ${seats.length + 1}`);
+      if (seats.some((s) => s.name.toLowerCase() === label.toLowerCase())) {
+        label = `${label} ${seats.length + 1}`.slice(0, 14);
+      }
+      seats.push({ id: from, name: label });
+      this.publishState();
+      this.render();
+      return;
+    }
+    // Not joinable right now: send the current table anyway so the guest sees
+    // the lobby or the running game instead of waiting forever.
     this.publishState();
-    this.render();
   }
 
   onGuestAction(from, action) {
@@ -898,6 +864,7 @@ export class GameScene extends Phaser.Scene {
     this.applyOverlays();
     this.updateHud();
     this.relayout();
+    this.updateVoiceIndicators();
     this.updateUnoPulse();
     this.updateAnimations();
 
@@ -928,6 +895,7 @@ export class GameScene extends Phaser.Scene {
       view.count.destroy();
       view.score.destroy();
       view.card.destroy();
+      view.micIcon.destroy();
     }
     this.opponentViews = [];
 
@@ -964,7 +932,8 @@ export class GameScene extends Phaser.Scene {
         .setOrigin(0.5)
         .setDepth(46);
       const card = this.add.image(0, 0, 'card-back').setDepth(44);
-      this.opponentViews.push({ name, count, score: scoreText, card, index });
+      const micIcon = this.add.image(0, 0, 'emoji-mic').setDepth(46).setScale(0.24).setVisible(false);
+      this.opponentViews.push({ name, count, score: scoreText, card, micIcon, index });
     });
   }
 
@@ -1005,12 +974,6 @@ export class GameScene extends Phaser.Scene {
     this.reactionHitList.forEach((hit) => {
       if (hit.input) hit.input.enabled = reactionShown;
     });
-    if (this.recordBg) {
-      this.recordBg.setVisible(this.recordShown);
-      this.recordText.setVisible(this.recordShown);
-      this.recordHit.setVisible(this.recordShown);
-      if (this.recordHit.input) this.recordHit.input.enabled = this.recordShown;
-    }
 
     let unoState = 'hidden';
     if (
@@ -1301,16 +1264,16 @@ export class GameScene extends Phaser.Scene {
     this.customButtonIcon.setPosition(customX, rowY);
     this.customButtonHit.setPosition(customX, rowY);
 
-    const recording = !!this.recorder;
+    const liveTalk = !!(this.voice && this.voice.active);
     const micX = cx - 66;
     this.micBg.clear();
     this.micBg.setPosition(micX, row2Y);
-    this.micBg.fillStyle(recording ? 0xc0392b : 0x24425a, 0.95);
+    this.micBg.fillStyle(liveTalk ? 0xc0392b : 0x24425a, 0.95);
     this.micBg.fillRoundedRect(-62, -20, 124, 40, 20);
-    this.micBg.lineStyle(1.5, 0xffffff, recording ? 0.8 : 0.45);
+    this.micBg.lineStyle(1.5, 0xffffff, liveTalk ? 0.8 : 0.45);
     this.micBg.strokeRoundedRect(-62, -20, 124, 40, 20);
     this.micIcon.setPosition(micX - 38, row2Y);
-    this.micText.setText(recording ? 'Stop' : 'Talk').setPosition(micX + 12, row2Y);
+    this.micText.setText(liveTalk ? 'Live' : 'Talk').setPosition(micX + 12, row2Y);
     this.micHit.setPosition(micX, row2Y);
 
     const voiceX = cx + 66;
@@ -1367,6 +1330,7 @@ export class GameScene extends Phaser.Scene {
         view.name.setPosition(textX, y + chipH / 2 - 14);
         view.count.setPosition(textX, y + chipH / 2);
         view.score.setPosition(textX, y + chipH / 2 + 13);
+        view.micIcon.setPosition(x + chipW - 14, y + 14);
       });
     }
     const gridBottom = opps.length > 0 ? gridTop + rows * chipH + (rows - 1) * chipGap : pillY + 12;
@@ -1444,10 +1408,6 @@ export class GameScene extends Phaser.Scene {
 
     // UNO call button
     this.myScoreText.setPosition(margin, handTop - 26);
-    const recY = handY - handH * 1.55;
-    this.recordBg.setPosition(cx, recY);
-    this.recordText.setPosition(cx, recY);
-    this.recordHit.setPosition(cx, recY);
     const unoShown = this.unoState !== 'hidden';
     if (unoShown) {
       const ux = w - margin - 76;
@@ -1970,7 +1930,6 @@ export class GameScene extends Phaser.Scene {
     y = Phaser.Math.Clamp(y, 96, H - 170);
 
     const objs = [];
-    let voiceClip = null;
     if (payload.kind === 'icon') {
       const def = REACTIONS.find((r) => r.key === payload.value);
       if (!def) return;
@@ -1984,34 +1943,6 @@ export class GameScene extends Phaser.Scene {
       gfx.setPosition(x, y);
       const emoji = this.add.image(x, y, def.emoji).setDepth(61).setScale(0.62);
       objs.push(gfx, emoji);
-    } else if (payload.kind === 'voice') {
-      const clip = payload.value;
-      if (!clip || typeof clip.data !== 'string' || !clip.data.length) return;
-      const secs = Phaser.Math.Clamp(Math.round(Number(clip.secs) || 1), 1, 15);
-      const label = this.add
-        .text(x + 10, y, `Voice · ${secs}s`, {
-          fontFamily: FONT,
-          fontSize: '14px',
-          fontStyle: '700',
-          color: '#14161c'
-        })
-        .setOrigin(0.5)
-        .setDepth(61);
-      const bw = label.width + 66;
-      const bh = 40;
-      const gfx = this.add.graphics().setDepth(60);
-      gfx.fillStyle(0x000000, 0.22);
-      gfx.fillRoundedRect(-bw / 2 + 1, -bh / 2 + 3, bw, bh, 18);
-      gfx.fillStyle(0xfff7e0, 1);
-      gfx.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 18);
-      gfx.lineStyle(1.5, 0x14161c, 0.25);
-      gfx.strokeRoundedRect(-bw / 2, -bh / 2, bw, bh, 18);
-      gfx.fillStyle(0xfff7e0, 1);
-      gfx.fillTriangle(-8, bh / 2 - 2, 8, bh / 2 - 2, 0, bh / 2 + 12);
-      gfx.setPosition(x, y);
-      const mic = this.add.image(x - bw / 2 + 22, y, 'emoji-mic').setDepth(61).setScale(0.32);
-      objs.push(gfx, mic, label);
-      voiceClip = clip;
     } else if (payload.kind === 'text') {
       const raw = typeof payload.value === 'string' ? payload.value : '';
       const text = raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
@@ -2045,9 +1976,6 @@ export class GameScene extends Phaser.Scene {
     }
 
     const bases = objs.map((o) => o.scaleX);
-    if (voiceClip && !(seat === this.mySeat && this.mode !== 'solo')) {
-      this.playVoiceClip(voiceClip);
-    }
     objs.forEach((o, i) => {
       o.setAlpha(0);
       o.setScale(bases[i] * 0.4);
@@ -2080,209 +2008,51 @@ export class GameScene extends Phaser.Scene {
     saveVoiceMuted(this.voiceMuted);
     this.voiceIcon.setTexture(this.voiceMuted ? 'icon-volume-x' : 'icon-volume-2');
     this.voiceText.setText(this.voiceMuted ? 'Voice off' : 'Voice on');
-    if (this.voiceMuted && this.activeVoice) {
-      try {
-        this.activeVoice.pause();
-      } catch (err) {
-        /* ignore */
-      }
-      this.activeVoice = null;
-    }
+    if (this.voice) this.voice.setMuted(this.voiceMuted);
     haptic('tick');
     this.relayout();
   }
 
+  onVoiceChange() {
+    if (!this.scene || !this.scene.isActive || !this.scene.isActive()) return;
+    this.updateVoiceIndicators();
+  }
+
+  updateVoiceIndicators() {
+    const seats = this.state && Array.isArray(this.state.seats) ? this.state.seats : [];
+    const voice = this.voice;
+    this.opponentViews.forEach((view) => {
+      const seat = seats[view.index];
+      const live = !!(voice && seat && voice.hasPeer(seat.id));
+      if (view.micIcon) view.micIcon.setVisible(live);
+    });
+  }
+
+  updateVoiceUi() {
+    if (!this.scene || !this.scene.isActive || !this.scene.isActive()) return;
+    const live = !!(this.voice && this.voice.active);
+    this.micText.setText(live ? 'Live' : 'Talk');
+    if (live) this.reactionsOpen = false;
+    this.render();
+  }
+
   async toggleMic() {
-    if (this.recorder) {
-      this.stopRecording(true);
+    if (!this.voice) {
+      this.flashNotice('Live talk works inside an online room.');
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
-      this.flashNotice('Microphone is not available in this browser.');
-      return;
-    }
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (err) {
-      this.flashNotice('Allow microphone access to talk at the table.');
-      return;
-    }
-    if (!this.scene || !this.scene.isActive || !this.scene.isActive()) {
-      stream.getTracks().forEach((t) => {
-        try {
-          t.stop();
-        } catch (err) {
-          /* ignore */
-        }
-      });
-      return;
-    }
-    let recorder;
-    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/ogg;codecs=opus'];
-    let chosen = '';
-    for (const type of candidates) {
-      try {
-        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type)) {
-          chosen = type;
-          break;
-        }
-      } catch (err) {
-        /* ignore */
-      }
-    }
-    try {
-      recorder = chosen ? new MediaRecorder(stream, { mimeType: chosen }) : new MediaRecorder(stream);
-    } catch (err) {
-      try {
-        recorder = new MediaRecorder(stream);
-      } catch (err2) {
-        stream.getTracks().forEach((t) => {
-          try {
-            t.stop();
-          } catch (e) {
-            /* ignore */
-          }
-        });
-        this.flashNotice('Could not start the microphone.');
-        return;
-      }
-    }
-    const chunks = [];
-    const startedAt = Date.now();
-    this.recorder = recorder;
-    this.recordStream = stream;
-    this.recordChunks = chunks;
-    this.recordStartedAt = startedAt;
-    this.recordSend = false;
-    recorder.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) chunks.push(event.data);
-    };
-    recorder.onerror = () => {
-      this.stopRecording(false);
-    };
-    recorder.onstop = () => {
-      const activeStream = this.recordStream;
-      this.recordStream = null;
-      if (activeStream) {
-        activeStream.getTracks().forEach((t) => {
-          try {
-            t.stop();
-          } catch (err) {
-            /* ignore */
-          }
-        });
-      }
-      const shouldSend = this.recordSend;
-      this.recordSend = false;
-      this.hideRecordingPill();
-      const parts = this.recordChunks || [];
-      this.recordChunks = null;
-      const secs = Math.max(1, Math.min(15, Math.round((Date.now() - startedAt) / 1000)));
-      if (!shouldSend) return;
-      const mime = recorder.mimeType || 'audio/webm';
-      let blob;
-      try {
-        blob = new Blob(parts, { type: mime });
-      } catch (err) {
-        this.flashNotice('Could not save the voice note.');
-        return;
-      }
-      if (!blob.size) {
-        this.flashNotice('Nothing was recorded.');
-        return;
-      }
-      if (blob.size > 300000) {
-        this.flashNotice('Voice note was too long.');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const comma = result.indexOf(',');
-        if (comma < 0) return;
-        this.sendReaction(
-          { kind: 'voice', value: { mime: blob.type || 'audio/webm', data: result.slice(comma + 1), secs } },
-          true
-        );
-      };
-      reader.onerror = () => {};
-      reader.readAsDataURL(blob);
-    };
-    try {
-      recorder.start();
-    } catch (err) {
-      this.stopRecording(false);
-      this.flashNotice('Could not start recording.');
+    if (this.voice.busy) return;
+    if (this.voice.active) {
+      this.voice.stop();
+      haptic('tick');
+      this.updateVoiceUi();
       return;
     }
     haptic('cardPlay');
-    this.reactionsOpen = false;
-    this.showRecordingPill();
-    this.render();
-    this.recordTimeout = this.time.delayedCall(12000, () => {
-      if (this.recorder) this.stopRecording(true);
-    });
-    this.recordTick = this.time.addEvent({
-      delay: 250,
-      loop: true,
-      callback: () => this.updateRecordingPill()
-    });
-  }
-
-  stopRecording(send) {
-    const rec = this.recorder;
-    if (!rec) return;
-    this.recordSend = !!send;
-    if (this.recordTimeout) {
-      this.recordTimeout.remove();
-      this.recordTimeout = null;
-    }
-    if (this.recordTick) {
-      this.recordTick.remove();
-      this.recordTick = null;
-    }
-    this.recorder = null;
-    try {
-      if (rec.state !== 'inactive') {
-        rec.stop();
-      } else if (typeof rec.onstop === 'function') {
-        rec.onstop();
-      }
-    } catch (err) {
-      if (typeof rec.onstop === 'function') rec.onstop();
-    }
-  }
-
-  showRecordingPill() {
-    this.recordShown = true;
-    this.updateRecordingPill();
-  }
-
-  hideRecordingPill() {
-    this.recordShown = false;
-    this.recordBg.clear();
-    this.recordBg.setVisible(false);
-    this.recordText.setVisible(false);
-    this.recordHit.setVisible(false);
-    if (this.recordHit.input) this.recordHit.input.enabled = false;
-  }
-
-  updateRecordingPill() {
-    if (!this.recorder) return;
-    const elapsed = Math.min(12, Math.max(0, Math.round((Date.now() - this.recordStartedAt) / 1000)));
-    this.recordBg.clear();
-    this.recordBg.fillStyle(0x7a1f1f, 0.95);
-    this.recordBg.fillRoundedRect(-118, -17, 236, 34, 17);
-    this.recordBg.lineStyle(1.5, 0xffffff, 0.55);
-    this.recordBg.strokeRoundedRect(-118, -17, 236, 34, 17);
-    this.recordBg.fillStyle(0xff6b5c, 1);
-    this.recordBg.fillCircle(-100, 0, 5);
-    this.recordText.setText(`Recording ${elapsed}s · tap to send`);
-    this.recordBg.setVisible(true);
-    this.recordText.setVisible(true);
-    this.recordHit.setVisible(true);
-    if (this.recordHit.input) this.recordHit.input.enabled = true;
+    const started = await this.voice.start();
+    this.updateVoiceUi();
+    if (started) this.flashNotice('Mic is live — the table can hear you.');
+    else this.flashNotice('Allow microphone access to talk live.');
   }
 
   flashNotice(text) {
@@ -2307,38 +2077,6 @@ export class GameScene extends Phaser.Scene {
       duration: 400,
       onComplete: () => notice.destroy()
     });
-  }
-
-  playVoiceClip(clip) {
-    if (this.voiceMuted) return;
-    if (!clip || typeof clip.data !== 'string' || clip.data.length > 500000) return;
-    const mime = typeof clip.mime === 'string' && clip.mime.indexOf('audio/') === 0 ? clip.mime : 'audio/webm';
-    try {
-      const binary = atob(clip.data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      const blob = new Blob([bytes], { type: mime });
-      const url = URL.createObjectURL(blob);
-      if (this.activeVoice) {
-        try {
-          this.activeVoice.pause();
-        } catch (err) {
-          /* ignore */
-        }
-      }
-      const audio = new Audio(url);
-      this.activeVoice = audio;
-      const cleanup = () => {
-        URL.revokeObjectURL(url);
-        if (this.activeVoice === audio) this.activeVoice = null;
-      };
-      audio.onended = cleanup;
-      audio.onerror = cleanup;
-      const playing = audio.play();
-      if (playing && playing.catch) playing.catch(() => cleanup());
-    } catch (err) {
-      /* ignore */
-    }
   }
 
   openChatInput() {

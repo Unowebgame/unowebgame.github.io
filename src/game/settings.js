@@ -67,3 +67,34 @@ export function saveVoiceMuted(muted) {
     /* ignore */
   }
 }
+
+const NAME_KEY = 'uno-name';
+
+export function cleanName(raw, fallback) {
+  const text = String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 14);
+  return text || fallback || 'Player';
+}
+
+export function loadName() {
+  try {
+    const value = window.localStorage.getItem(NAME_KEY);
+    if (typeof value === 'string') return cleanName(value, '');
+  } catch (err) {
+    /* ignore */
+  }
+  return '';
+}
+
+export function saveName(name) {
+  const clean = cleanName(name, '');
+  if (!clean) return;
+  try {
+    window.localStorage.setItem(NAME_KEY, clean);
+  } catch (err) {
+    /* ignore */
+  }
+}
