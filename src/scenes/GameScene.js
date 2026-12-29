@@ -29,6 +29,7 @@ import { makeButton } from '../ui/button.js';
 
 const FONT = '-apple-system, system-ui, sans-serif';
 const TURN_MS = 10000;
+const DOUBT_MS = 4000;
 const CHAT_MAX = 60;
 const REACTIONS = [
   { key: 'thumbs-up', emoji: 'emoji-thumbs-up' },
@@ -111,6 +112,8 @@ export class GameScene extends Phaser.Scene {
     this.turnKey = '';
     this.turnLeft = 0;
     this.lastTimerSecs = -1;
+    this.doubtKey = '';
+    this.doubtDeadline = 0;
     this.pillBaseLabel = '';
     this.pillBaseColor = '#ffd54a';
     this.maxPillW = 210;
@@ -131,7 +134,10 @@ export class GameScene extends Phaser.Scene {
     this.timerTick = this.time.addEvent({
       delay: 200,
       loop: true,
-      callback: () => this.updateTurnTimer()
+      callback: () => {
+        this.updateTurnTimer();
+        this.updateDoubtWindow();
+      }
     });
     this.setupMode();
   }
@@ -321,6 +327,19 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.unoHit.on('pointerdown', () => this.callUno());
+
+    this.doubtBg = this.add.graphics().setDepth(42);
+    this.doubtText = this.add
+      .text(0, 0, 'Doubt!', { fontFamily: FONT, fontSize: '15px', fontStyle: '800', color: '#14161c' })
+      .setOrigin(0.5)
+      .setDepth(43);
+    this.doubtHit = this.add
+      .rectangle(0, 0, 88, 40, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.doubtHit.on('pointerdown', () => this.onDoubt());
+    this.doubtItems = [this.doubtBg, this.doubtText, this.doubtHit];
+    this.doubtItems.forEach((item) => item.setVisible(false));
 
     this.myScoreText = this.add
       .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '800', color: '#ffd54a' })
@@ -1155,6 +1174,16 @@ export class GameScene extends Phaser.Scene {
     this.leaveButton.setVisible(this.lobbyVisible);
     this.endHomeButton.setVisible(this.endVisible);
 
+    const doubtShown = !!(
+      state &&
+      state.status === 'playing' &&
+      state.doubt &&
+      state.doubt.target === this.mySeat &&
+      !this.lobbyVisible
+    );
+    this.doubtItems.forEach((item) => item.setVisible(doubtShown));
+    if (this.doubtHit.input) this.doubtHit.input.enabled = doubtShown;
+
     if (this.lobbyVisible || this.endVisible || this.pickerVisible || this.chatOpen) {
       this.reactionsOpen = false;
     }
@@ -1263,7 +1292,12 @@ export class GameScene extends Phaser.Scene {
       msg = this.connectionLabel;
     } else if (state && state.status === 'playing') {
       const mine = state.turn === this.mySeat;
-      if (mine && state.pending && state.pending.type === 'wildColor') {
+      if (state.doubt && state.doubt.target === this.mySeat) {
+        const bySeat = state.seats[state.doubt.by];
+        const col = state.doubt.color ? state.doubt.color[0].toUpperCase() + state.doubt.color.slice(1) : '';
+        const byName = bySeat ? bySeat.name : 'they';
+        msg = `Wild Draw! If ${byName} still had a ${col} card, tap Doubt!`;
+      } else if (mine && state.pending && state.pending.type === 'wildColor') {
         msg = `Wild Draw Color — tap the deck and draw until a ${state.pending.color} card turns up.`;
       } else if (mine && state.pending && state.pending.count > 0) {
         const need = state.pending.type === 'draw2'
@@ -1610,6 +1644,16 @@ export class GameScene extends Phaser.Scene {
 
     this.drawImage.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y).setScale(this.pileScale);
     this.drawCaption.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y + pileH / 2 + 16);
+    const doubtX = Math.max(margin + 44, this.pilePositions.draw.x - pileW / 2 - 48);
+    const doubtY = this.pilePositions.draw.y;
+    this.doubtBg.clear();
+    this.doubtBg.setPosition(doubtX, doubtY);
+    this.doubtBg.fillStyle(0xffb347, 1);
+    this.doubtBg.fillRoundedRect(-42, -18, 84, 36, 18);
+    this.doubtBg.lineStyle(2, 0xffffff, 0.85);
+    this.doubtBg.strokeRoundedRect(-42, -18, 84, 36, 18);
+    this.doubtText.setPosition(doubtX, doubtY);
+    this.doubtHit.setPosition(doubtX, doubtY);
     this.discardImage
       .setPosition(this.pilePositions.discard.x, this.pilePositions.discard.y)
       .setScale(this.pileScale);
@@ -2124,6 +2168,38 @@ export class GameScene extends Phaser.Scene {
     if (err) return;
     if (seat === this.mySeat) haptic('cardError');
     this.afterStateChange();
+  }
+
+  // A Wild Draw card opens a short Doubt window for the next player. The
+  // authoritative side (solo, or the room host) closes it when it runs out.
+  updateDoubtWindow() {
+    const state = this.state;
+    const doubt = state && state.status === 'playing' ? state.doubt : null;
+    if (!doubt) {
+      this.doubtKey = '';
+      this.doubtDeadline = 0;
+      return;
+    }
+    const key = `${state.round || 1}:${doubt.seq || 0}:${doubt.by}:${doubt.target}`;
+    if (key !== this.doubtKey) {
+      this.doubtKey = key;
+      this.doubtDeadline = Date.now() + DOUBT_MS;
+      return;
+    }
+    const authoritative = this.mode === 'solo' || this.mode === 'host';
+    if (authoritative && Date.now() >= this.doubtDeadline && !this.leaving) {
+      this.doubtDeadline = Date.now() + 1000;
+      const err = applyAction(state, doubt.target, { type: 'doubtPass' });
+      if (!err) this.afterStateChange();
+    }
+  }
+
+  onDoubt() {
+    const state = this.state;
+    if (!state || state.status !== 'playing' || !state.doubt) return;
+    if (state.doubt.target !== this.mySeat || this.pickerOpen) return;
+    haptic('cardPlay');
+    this.sendAction({ type: 'doubt' });
   }
 
   // ---------- reactions & quick messages ----------

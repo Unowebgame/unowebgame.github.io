@@ -108,6 +108,8 @@ export function createGame(seats, previous, gameMode) {
     drawn: null,
     called: seats.map(() => false),
     pending: null,
+    doubt: null,
+    doubtSeq: 0,
     scores: seats.map((s, i) => (carry ? previous.scores[i] || 0 : 0)),
     round,
     matchTarget,
@@ -192,6 +194,58 @@ function scoreRound(state, winner) {
   return points;
 }
 
+// Draws cards until a card of the named colour turns up (Wild Draw Color).
+function drawUntilColor(state, seat, color) {
+  const side = sideOf(state);
+  const hand = state.hands[seat];
+  let taken = 0;
+  for (let i = 0; i < 80; i++) {
+    const card = drawFromDeck(state);
+    if (!card) break;
+    hand.push(card);
+    taken += 1;
+    if (parseCard(card, side).color === color) break;
+  }
+  return taken;
+}
+
+// Settles a Doubt on a Wild Draw card: a player who still held a card of the
+// colour that was in play before was not allowed to play the Wild Draw, so
+// they take the penalty themselves; a wrong doubter draws the penalty and two
+// more.
+function resolveDoubt(state, challenger) {
+  const doubt = state.doubt;
+  const by = doubt.by;
+  const byName = state.seats[by] ? state.seats[by].name : 'Player';
+  const chName = state.seats[challenger] ? state.seats[challenger].name : 'Player';
+  const side = sideOf(state);
+  const guilty = (state.hands[by] || []).some((code) => parseCard(code, side).color === doubt.color);
+  const pending = state.pending || { count: 0, type: '' };
+  const isColor = pending.type === 'wildColor';
+  const amount = isColor ? 0 : pending.count || 0;
+  state.doubt = null;
+  state.pending = null;
+  state.drawn = null;
+  if (guilty) {
+    const taken = isColor ? drawUntilColor(state, by, state.color) : drawCards(state, by, amount);
+    syncCalled(state);
+    state.log = `${chName} doubted ${byName} — guilty! ${byName} drew ${taken} instead.`;
+  } else {
+    let taken;
+    if (isColor) {
+      taken = drawUntilColor(state, challenger, state.color);
+      taken += drawCards(state, challenger, 2);
+    } else {
+      taken = drawCards(state, challenger, amount + 2);
+    }
+    state.turn = stepTurn(state, challenger);
+    syncCalled(state);
+    state.log = `${chName} doubted ${byName} — wrong! ${chName} drew ${taken} cards.`;
+  }
+  state.updated = Date.now();
+  return null;
+}
+
 function endRound(state, seat, code) {
   const name = state.seats[seat].name;
   state.status = 'over';
@@ -228,6 +282,20 @@ export function applyAction(state, seat, action) {
   }
 
   if (seat !== state.turn) return 'It is not your turn.';
+
+  if (action.type === 'doubt' || action.type === 'doubtPass') {
+    if (!state.doubt) return action.type === 'doubt' ? 'There is nothing to doubt.' : null;
+    if (action.type === 'doubtPass') {
+      state.doubt = null;
+      state.updated = Date.now();
+      return null;
+    }
+    if (seat !== state.doubt.target) return 'Only the next player can doubt.';
+    return resolveDoubt(state, seat);
+  }
+  // Any other move by the next player lets the short doubt window go by.
+  if (state.doubt) state.doubt = null;
+
   const top = state.discard[state.discard.length - 1];
 
   if (action.type === 'play') {
@@ -250,6 +318,7 @@ export function applyAction(state, seat, action) {
       return `${card.type === 'wild2' ? 'Wild Draw Two' : 'Wild Draw Color'} only works with no ${state.color} card in hand.`;
     }
 
+    const colorBefore = state.color;
     const newColor = card.color === 'wild' ? action.color : card.color;
     if (!Array.isArray(state.colorTally) || state.colorTally.length !== state.seats.length) {
       state.colorTally = state.seats.map(ALL_COLORS_ZERO);
@@ -315,6 +384,11 @@ export function applyAction(state, seat, action) {
       const flipped = parseCard(code, state.side);
       state.color = flipped.color === 'wild' ? newColor : flipped.color;
       notes.push(`Everything turns over — ${state.side === 'dark' ? 'Dark' : 'Light'} side in play!`);
+    }
+    if (card.color === 'wild' && (card.type === 'wild2' || card.type === 'wild4' || card.type === 'wildColor')) {
+      state.doubtSeq = (state.doubtSeq || 0) + 1;
+      state.doubt = { by: seat, target: next, color: colorBefore, seq: state.doubtSeq };
+      notes.push(next === seat ? 'The table may doubt it.' : `${state.seats[next].name} may doubt it.`);
     }
 
     if (skip) {
@@ -467,6 +541,7 @@ export function applyLeave(state, seat) {
     }
   }
   if (state.status === 'playing') {
+    state.doubt = null;
     if (state.turn === seat || (state.seats[state.turn] && state.seats[state.turn].left)) {
       state.drawn = null;
       state.pending = null;
@@ -558,6 +633,11 @@ export function aiAction(state, seat) {
   if (!hand || hand.length === 0) return { type: 'draw' };
   const info = state.seats[seat] || {};
   const level = info.level === 'easy' || info.level === 'hard' ? info.level : 'normal';
+  if (state.doubt && state.doubt.target === seat) {
+    // The bot has to guess without seeing the hand: a small chance by level.
+    const chance = level === 'hard' ? 0.55 : level === 'easy' ? 0.15 : 0.35;
+    return Math.random() < chance ? { type: 'doubt' } : { type: 'doubtPass' };
+  }
   if (hand.length === 1 && !(state.called && state.called[seat])) {
     return { type: 'uno' };
   }
