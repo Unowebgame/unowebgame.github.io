@@ -52,7 +52,8 @@ export class GameScene extends Phaser.Scene {
       'house',
       'message-circle',
       'pencil',
-      'mic'
+      'mic',
+      'settings'
     ]);
   }
 
@@ -119,6 +120,11 @@ export class GameScene extends Phaser.Scene {
     this.lastTimerSecs = -1;
     this.doubtKey = '';
     this.doubtDeadline = 0;
+    this.doubtFrozenMs = null;
+    this.settingsOpen = false;
+    this.settingsFrozenMs = null;
+    this.settingsAnim = [];
+    this.settingsBase = [];
     this.pillBaseLabel = '';
     this.pillBaseColor = '#ffd54a';
     this.maxPillW = 210;
@@ -321,6 +327,14 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.muteHit.on('pointerdown', () => this.toggleMute());
+
+    this.gearBg = this.add.graphics().setDepth(42);
+    this.gearIcon = this.add.image(0, 0, 'icon-settings').setDepth(43).setScale(0.19);
+    this.gearHit = this.add
+      .rectangle(0, 0, 44, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.gearHit.on('pointerdown', () => this.onGear());
 
     this.unoBg = this.add.graphics().setDepth(42);
     this.unoText = this.add
@@ -574,6 +588,107 @@ export class GameScene extends Phaser.Scene {
       depth: 66,
       onClick: () => this.closeScoreboard()
     });
+    // settings sheet
+    this.setDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.62).setDepth(68).setInteractive();
+    this.setDim.on('pointerdown', () => this.closeSettings());
+    this.setPanel = this.add.graphics().setDepth(69);
+    this.setTitle = this.add
+      .text(0, 0, 'Settings', { fontFamily: FONT, fontSize: '24px', fontStyle: '800', color: '#ffd54a' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setModeText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '600', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setTargetText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '600', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setRoundText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '600', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setSoundBg = this.add.graphics().setDepth(71);
+    this.setSoundText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '15px', fontStyle: '800', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(72);
+    this.setSoundLabel = this.add
+      .text(0, 0, 'Sound effects', { fontFamily: FONT, fontSize: '13px', fontStyle: '600', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setSoundHit = this.add
+      .rectangle(0, 0, 196, 50, 0, 0)
+      .setDepth(73)
+      .setInteractive({ useHandCursor: true });
+    this.setSoundHit.on('pointerdown', () => {
+      if (!this.settingsOpen) return;
+      haptic('tick');
+      this.toggleMute();
+      this.updateSettingsUi();
+    });
+    this.setVoiceBg = this.add.graphics().setDepth(71);
+    this.setVoiceText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '15px', fontStyle: '800', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(72);
+    this.setVoiceLabel = this.add
+      .text(0, 0, 'Voice playback', { fontFamily: FONT, fontSize: '13px', fontStyle: '600', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(71);
+    this.setVoiceHit = this.add
+      .rectangle(0, 0, 196, 50, 0, 0)
+      .setDepth(73)
+      .setInteractive({ useHandCursor: true });
+    this.setVoiceHit.on('pointerdown', () => {
+      if (!this.settingsOpen) return;
+      haptic('tick');
+      this.toggleVoice();
+      this.updateSettingsUi();
+    });
+    this.setCloseButton = makeButton(this, {
+      width: 190,
+      height: 46,
+      label: 'Close',
+      fontSize: 16,
+      depth: 74,
+      onClick: () => this.closeSettings()
+    });
+    this.setLeaveButton = makeButton(this, {
+      width: 190,
+      height: 40,
+      label: 'Leave room',
+      fontSize: 14,
+      fill: 0x3a1512,
+      fillAlpha: 0.92,
+      textColor: '#ffd7cf',
+      stroke: 0xff9b8a,
+      strokeAlpha: 0.35,
+      radius: 14,
+      depth: 74,
+      onClick: () => this.goHome()
+    });
+    this.settingsItems = [
+      this.setDim,
+      this.setPanel,
+      this.setTitle,
+      this.setModeText,
+      this.setTargetText,
+      this.setRoundText,
+      this.setSoundBg,
+      this.setSoundText,
+      this.setSoundLabel,
+      this.setSoundHit,
+      this.setVoiceBg,
+      this.setVoiceText,
+      this.setVoiceLabel,
+      this.setVoiceHit
+    ];
+    [...this.settingsItems, this.setCloseButton.bg, this.setCloseButton.text, this.setCloseButton.hit, this.setLeaveButton.bg, this.setLeaveButton.text, this.setLeaveButton.hit].forEach(
+      (item) => item.setVisible(false)
+    );
+    if (this.setDim.input) this.setDim.input.enabled = false;
+
     this.scoreItems = [this.scoreDim, this.scorePanel, this.scoreGfx, this.scoreTitle, this.scoreTarget];
     this.scoreTexts = [];
     this.scoreVisible = false;
@@ -1098,6 +1213,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   onBack() {
+    if (this.settingsOpen) {
+      this.closeSettings();
+      return;
+    }
     if (this.scoreVisible) {
       this.closeScoreboard();
       return;
@@ -1121,6 +1240,148 @@ export class GameScene extends Phaser.Scene {
     this.scoreVisible = false;
     haptic('tick');
     this.render();
+  }
+
+  // ---------- in-game settings sheet ----------
+
+  onGear() {
+    if (this.settingsOpen) this.closeSettings();
+    else this.openSettings();
+  }
+
+  openSettings() {
+    if (this.settingsOpen) return;
+    if (this.lobbyVisible || !this.state) return;
+    this.settingsOpen = true;
+    this.settingsFrozenMs = null;
+    this.doubtFrozenMs = this.doubtKey ? Math.max(0, this.doubtDeadline - Date.now()) : null;
+    if (this.botTimer) {
+      this.botTimer.remove();
+      this.botTimer = null;
+    }
+    haptic('tick');
+    this.render();
+    this.slideSettingsIn();
+  }
+
+  closeSettings() {
+    if (!this.settingsOpen) return;
+    this.settingsOpen = false;
+    for (const tw of this.settingsAnim) {
+      try {
+        tw.stop();
+      } catch (err) {
+        /* ignore */
+      }
+    }
+    this.settingsAnim = [];
+    haptic('tick');
+    this.render();
+  }
+
+  // The panel rises from the bottom of the screen when the sheet opens.
+  slideSettingsIn() {
+    if (!this.settingsOpen || !this.settingsBase.length) return;
+    const h = this.scale.gameSize.height;
+    const offset = Math.max(160, h * 0.5);
+    for (const entry of this.settingsBase) {
+      const obj = entry.obj;
+      obj.setPosition(entry.x, entry.y + offset);
+      obj.setAlpha(0);
+      const tw = this.tweens.add({
+        targets: obj,
+        y: entry.y,
+        alpha: entry.alpha,
+        duration: 280,
+        ease: 'Back.easeOut'
+      });
+      this.settingsAnim.push(tw);
+    }
+  }
+
+  // Keeps the settings sheet's text, switches and layout current; called from
+  // relayout and after a switch changes.
+  updateSettingsUi() {
+    const show = this.settingsOpen;
+    if (!show) return;
+    const w = this.scale.gameSize.width;
+    const h = this.scale.gameSize.height;
+    const cx = w / 2;
+    const state = this.state;
+    const pw = Math.min(w * 0.88, 360);
+    const ph = Math.min(h * 0.9, 430);
+    const top = h / 2 - ph / 2;
+
+    this.settingsBase = [];
+    const base = (obj, x, y) => {
+      obj.setPosition(x, y);
+      this.settingsBase.push({ obj, x, y, alpha: 1 });
+    };
+
+    this.setDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
+
+    this.setPanel.clear();
+    this.setPanel.setPosition(cx, top);
+    this.setPanel.fillStyle(0x13202b, 0.99);
+    this.setPanel.fillRoundedRect(-pw / 2, 0, pw, ph, 26);
+    this.setPanel.lineStyle(2, 0xffffff, 0.16);
+    this.setPanel.strokeRoundedRect(-pw / 2, 0, pw, ph, 26);
+    this.settingsBase.push({ obj: this.setPanel, x: cx, y: top, alpha: 1 });
+
+    base(this.setTitle, cx, top + 36);
+    const modeText = state && state.mode === 'flip' ? 'UNO Flip' : 'UNO';
+    const target = state ? matchTargetOf(state) : 100;
+    const round = state && state.round ? state.round : 1;
+    this.setModeText.setText(`Mode: ${modeText}`);
+    this.setTargetText.setText(`Match target: ${target} points`);
+    this.setRoundText.setText(`Round: ${round}`);
+    base(this.setModeText, cx, top + 72);
+    base(this.setTargetText, cx, top + 96);
+    base(this.setRoundText, cx, top + 120);
+
+    const soundOn = !this.sfx.muted;
+    const voiceOn = !this.voiceMuted;
+    const switchY1 = top + 178;
+    const switchY2 = top + 254;
+    this.drawSettingSwitch(this.setSoundBg, this.setSoundText, cx, switchY1, soundOn);
+    this.drawSettingSwitch(this.setVoiceBg, this.setVoiceText, cx, switchY2, voiceOn);
+    this.settingsBase.push({ obj: this.setSoundBg, x: cx, y: switchY1, alpha: 1 });
+    this.settingsBase.push({ obj: this.setVoiceBg, x: cx, y: switchY2, alpha: 1 });
+    base(this.setSoundText, cx + (soundOn ? -14 : 14), switchY1);
+    base(this.setSoundLabel, cx, switchY1 + 32);
+    base(this.setVoiceText, cx + (voiceOn ? -14 : 14), switchY2);
+    base(this.setVoiceLabel, cx, switchY2 + 32);
+    this.setSoundHit.setPosition(cx, switchY1);
+    this.setVoiceHit.setPosition(cx, switchY2);
+    this.settingsBase.push({ obj: this.setSoundHit, x: cx, y: switchY1, alpha: 1 });
+    this.settingsBase.push({ obj: this.setVoiceHit, x: cx, y: switchY2, alpha: 1 });
+
+    const closeY = top + ph - 112;
+    const leaveY = top + ph - 56;
+    this.setCloseButton.setPosition(cx, closeY);
+    this.setLeaveButton.setPosition(cx, leaveY);
+    this.settingsBase.push({ obj: this.setCloseButton.bg, x: cx, y: closeY, alpha: 1 });
+    this.settingsBase.push({ obj: this.setCloseButton.text, x: cx, y: this.setCloseButton.text.y, alpha: 1 });
+    this.settingsBase.push({ obj: this.setCloseButton.hit, x: cx, y: closeY, alpha: 1 });
+    this.settingsBase.push({ obj: this.setLeaveButton.bg, x: cx, y: leaveY, alpha: 1 });
+    this.settingsBase.push({ obj: this.setLeaveButton.text, x: cx, y: this.setLeaveButton.text.y, alpha: 1 });
+    this.settingsBase.push({ obj: this.setLeaveButton.hit, x: cx, y: leaveY, alpha: 1 });
+  }
+
+  drawSettingSwitch(gfx, text, cx, y, on) {
+    const w = 190;
+    const h = 44;
+    gfx.clear();
+    gfx.setPosition(cx, y);
+    gfx.fillStyle(0x000000, 0.28);
+    gfx.fillRoundedRect(-w / 2, -h / 2 + 4, w, h, h / 2);
+    gfx.fillStyle(on ? 0x2fa257 : 0x0b1f18, 0.96);
+    gfx.fillRoundedRect(-w / 2, -h / 2, w, h, h / 2);
+    gfx.lineStyle(1.5, 0xffffff, on ? 0.5 : 0.25);
+    gfx.strokeRoundedRect(-w / 2, -h / 2, w, h, h / 2);
+    gfx.fillStyle(0xf8f6f0, 1);
+    gfx.fillCircle(on ? w / 2 - 24 : -w / 2 + 24, 0, 16);
+    text.setText(on ? 'On' : 'Off').setColor(on ? '#ffffff' : '#b9c8d6');
   }
 
   closeColorPicker() {
@@ -1342,6 +1603,12 @@ export class GameScene extends Phaser.Scene {
     );
     this.doubtItems.forEach((item) => item.setVisible(doubtShown));
     if (this.doubtHit.input) this.doubtHit.input.enabled = doubtShown;
+
+    const settingsShown = this.settingsOpen;
+    this.settingsItems.forEach((item) => item.setVisible(settingsShown));
+    this.setCloseButton.setVisible(settingsShown);
+    this.setLeaveButton.setVisible(settingsShown);
+    if (this.setDim.input) this.setDim.input.enabled = settingsShown;
 
     if (this.lobbyVisible || this.endVisible || this.pickerVisible || this.chatOpen) {
       this.reactionsOpen = false;
@@ -1821,7 +2088,16 @@ export class GameScene extends Phaser.Scene {
     this.muteBg.strokeCircle(0, 0, 18);
     this.muteIcon.setPosition(mbX, pillY);
     this.muteHit.setPosition(mbX, pillY);
-    this.maxPillW = Math.max(110, tbX - 62 - (margin + 80) - 12);
+    const gbX = tbX - 88;
+    this.gearBg.clear();
+    this.gearBg.setPosition(gbX, pillY);
+    this.gearBg.fillStyle(0x0b1f18, 0.85);
+    this.gearBg.fillCircle(0, 0, 18);
+    this.gearBg.lineStyle(1.5, 0xffffff, this.settingsOpen ? 0.6 : 0.25);
+    this.gearBg.strokeCircle(0, 0, 18);
+    this.gearIcon.setPosition(gbX, pillY);
+    this.gearHit.setPosition(gbX, pillY);
+    this.maxPillW = Math.max(100, tbX - 106 - (margin + 86) - 8);
 
     const panelTop = pillY + 22;
     const rSpacing = 52;
@@ -2128,6 +2404,7 @@ export class GameScene extends Phaser.Scene {
     this.lobbyButton.setPosition(endHost ? cx - 78 : cx, eTop + 346);
     this.endHomeButton.setPosition(endHost ? cx + 64 : cx, eTop + 346);
     this.updateScoreboard();
+    this.updateSettingsUi();
   }
 
   // ---------- actions ----------
@@ -2135,6 +2412,7 @@ export class GameScene extends Phaser.Scene {
   canAct() {
     const state = this.state;
     if (!state || state.status !== 'playing') return false;
+    if (this.settingsOpen) return false;
     if (state.turn !== this.mySeat) return false;
     if (this.mode === 'guest' && this.pendingAction) return false;
     return true;
@@ -2668,9 +2946,19 @@ export class GameScene extends Phaser.Scene {
       this.turnKey = key;
       this.turnDeadline = Date.now() + TURN_MS;
       this.lastTimerSecs = -1;
+      this.settingsFrozenMs = null;
     } else if (this.pickerOpen && authoritative) {
       // Picking a wild colour holds the clock instead of losing the turn.
       this.turnDeadline = Date.now() + TURN_MS;
+    } else if (this.settingsOpen) {
+      // The settings sheet freezes the turn clock where it stood.
+      if (this.settingsFrozenMs === null || this.settingsFrozenMs === undefined) {
+        this.settingsFrozenMs = Math.max(0, this.turnDeadline - Date.now());
+      }
+      this.turnDeadline = Date.now() + this.settingsFrozenMs;
+    } else if (this.settingsFrozenMs !== null && this.settingsFrozenMs !== undefined) {
+      this.turnDeadline = Date.now() + this.settingsFrozenMs;
+      this.settingsFrozenMs = null;
     }
     const remaining = Math.max(0, this.turnDeadline - Date.now());
     const secs = Math.max(0, Math.ceil(remaining / 1000));
@@ -2679,7 +2967,7 @@ export class GameScene extends Phaser.Scene {
       this.turnLeft = secs;
       this.drawPill();
     }
-    if (authoritative && remaining <= 0 && !this.pickerOpen && !this.leaving) {
+    if (authoritative && remaining <= 0 && !this.pickerOpen && !this.leaving && !this.settingsOpen) {
       this.fireTimeout(state.turn);
     }
   }
@@ -2706,7 +2994,20 @@ export class GameScene extends Phaser.Scene {
     const key = `${state.round || 1}:${doubt.seq || 0}:${doubt.by}:${doubt.target}`;
     if (key !== this.doubtKey) {
       this.doubtKey = key;
+      this.doubtFrozenMs = null;
       this.doubtDeadline = Date.now() + DOUBT_MS;
+      return;
+    }
+    if (this.settingsOpen) {
+      if (this.doubtFrozenMs === null || this.doubtFrozenMs === undefined) {
+        this.doubtFrozenMs = Math.max(0, this.doubtDeadline - Date.now());
+      }
+      this.doubtDeadline = Date.now() + this.doubtFrozenMs;
+      return;
+    }
+    if (this.doubtFrozenMs !== null && this.doubtFrozenMs !== undefined) {
+      this.doubtDeadline = Date.now() + this.doubtFrozenMs;
+      this.doubtFrozenMs = null;
       return;
     }
     const authoritative = this.mode === 'solo' || this.mode === 'host';
@@ -3054,6 +3355,7 @@ export class GameScene extends Phaser.Scene {
   callUno() {
     const state = this.state;
     if (!state || state.status !== 'playing' || this.mySeat < 0) return;
+    if (this.settingsOpen || this.scoreVisible) return;
     if (!Array.isArray(state.hands) || !state.hands[this.mySeat]) return;
     if (state.hands[this.mySeat].length !== 1) return;
     if (state.called && state.called[this.mySeat]) return;
@@ -3267,7 +3569,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   keyPrimary() {
-    if (this.scoreVisible) return;
+    if (this.scoreVisible || this.settingsOpen) return;
     if (this.lobbyVisible) {
       if (this.mode === 'host' && this.state && this.state.status === 'lobby') this.hostStartGame();
       return;
@@ -3314,7 +3616,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   scheduleBot() {
-    if (this.mode !== 'solo' || this.botTimer) return;
+    if (this.mode !== 'solo' || this.botTimer || this.settingsOpen) return;
     const state = this.state;
     if (!state || state.status !== 'playing') return;
     const seat = state.turn;
