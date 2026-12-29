@@ -10,6 +10,13 @@ import { makeButton } from '../ui/button.js';
 
 const FONT = '-apple-system, system-ui, sans-serif';
 const TURN_MS = 10000;
+const CHAT_MAX = 60;
+const REACTIONS = [
+  { key: 'thumbs-up', icon: 'thumbs-up', color: 0x2f9e63 },
+  { key: 'party', icon: 'party-popper', color: 0x8a4fc7 },
+  { key: 'laugh', icon: 'laugh', color: 0xd99a12 },
+  { key: 'wow', icon: 'flame', color: 0xe2582c }
+];
 
 export class GameScene extends Phaser.Scene {
   constructor() {
@@ -17,7 +24,19 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload() {
-    registerIcons(this, ['rotate-ccw', 'log-out', 'volume-2', 'volume-x', 'house']);
+    registerIcons(this, [
+      'rotate-ccw',
+      'log-out',
+      'volume-2',
+      'volume-x',
+      'house',
+      'message-circle',
+      'pencil',
+      'thumbs-up',
+      'party-popper',
+      'laugh',
+      'flame'
+    ]);
   }
 
   init(data) {
@@ -76,6 +95,12 @@ export class GameScene extends Phaser.Scene {
     this.pillBaseLabel = '';
     this.pillBaseColor = '#ffd54a';
     this.maxPillW = 210;
+    this.reactionsOpen = false;
+    this.chatOpen = false;
+    this.chatWrap = null;
+    this.chatInput = null;
+    this.chatDim = null;
+    this.lastReactionAt = 0;
 
     this.pushGameHistory();
     this.buildScene();
@@ -146,6 +171,41 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.homeHit.on('pointerdown', () => this.goHome());
+
+    this.reactBg = this.add.graphics().setDepth(42);
+    this.reactIcon = this.add.image(0, 0, 'icon-message-circle').setDepth(43).setScale(0.19);
+    this.reactHit = this.add
+      .rectangle(0, 0, 44, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.reactHit.on('pointerdown', () => this.toggleReactions());
+
+    this.reactionPanelBg = this.add.graphics().setDepth(51);
+    this.reactionButtons = REACTIONS.map((def, i) => {
+      const bg = this.add.graphics().setDepth(52);
+      const icon = this.add.image(0, 0, `icon-${def.icon}`).setDepth(53).setScale(0.26);
+      const hit = this.add
+        .rectangle(0, 0, 48, 48, 0, 0)
+        .setDepth(54)
+        .setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => this.pickReaction(i));
+      return { def, bg, icon, hit };
+    });
+    this.customButtonBg = this.add.graphics().setDepth(52);
+    this.customButtonIcon = this.add.image(0, 0, 'icon-pencil').setDepth(53).setScale(0.24);
+    this.customButtonHit = this.add
+      .rectangle(0, 0, 48, 48, 0, 0)
+      .setDepth(54)
+      .setInteractive({ useHandCursor: true });
+    this.customButtonHit.on('pointerdown', () => this.openChatInput());
+    this.reactionItems = [
+      this.reactionPanelBg,
+      ...this.reactionButtons.flatMap((b) => [b.bg, b.icon, b.hit]),
+      this.customButtonBg,
+      this.customButtonIcon,
+      this.customButtonHit
+    ];
+    this.reactionItems.forEach((item) => item.setVisible(false));
 
     this.muteBg = this.add.graphics().setDepth(42);
     this.muteIcon = this.add
@@ -387,6 +447,10 @@ export class GameScene extends Phaser.Scene {
         this.room = null;
         room.close(false);
       }
+      if (this.chatWrap && this.chatWrap.parentNode) this.chatWrap.parentNode.removeChild(this.chatWrap);
+      this.chatWrap = null;
+      this.chatOpen = false;
+      if (this.input.keyboard) this.input.keyboard.enabled = true;
     });
   }
 
@@ -416,6 +480,7 @@ export class GameScene extends Phaser.Scene {
 
     this.room = new Room(this.code);
     this.myId = this.room.id;
+    this.room.onReact((from, payload) => this.onRemoteReaction(from, payload));
     this.connecting = true;
     this.connectionLabel = 'Connecting…';
 
@@ -825,6 +890,16 @@ export class GameScene extends Phaser.Scene {
     this.leaveButton.setVisible(this.lobbyVisible);
     this.endHomeButton.setVisible(this.endVisible);
 
+    if (this.lobbyVisible || this.endVisible || this.pickerVisible || this.chatOpen) {
+      this.reactionsOpen = false;
+    }
+    const reactionShown = this.reactionsOpen;
+    this.reactionItems.forEach((item) => item.setVisible(reactionShown));
+    this.reactionButtons.forEach((b) => {
+      if (b.hit.input) b.hit.input.enabled = reactionShown;
+    });
+    if (this.customButtonHit.input) this.customButtonHit.input.enabled = reactionShown;
+
     let unoState = 'hidden';
     if (
       state &&
@@ -1051,7 +1126,16 @@ export class GameScene extends Phaser.Scene {
     this.homeBg.strokeCircle(0, 0, 18);
     this.homeIcon.setPosition(hx, pillY);
     this.homeHit.setPosition(hx, pillY);
-    this.topText.setPosition(margin + 42, pillY);
+    const rx = margin + 62;
+    this.reactBg.clear();
+    this.reactBg.setPosition(rx, pillY);
+    this.reactBg.fillStyle(0x0b1f18, 0.85);
+    this.reactBg.fillCircle(0, 0, 18);
+    this.reactBg.lineStyle(1.5, 0xffffff, 0.25);
+    this.reactBg.strokeCircle(0, 0, 18);
+    this.reactIcon.setPosition(rx, pillY);
+    this.reactHit.setPosition(rx, pillY);
+    this.topText.setPosition(margin + 86, pillY);
     const tbX = w - margin - 18;
     this.topBtnBg.clear();
     this.topBtnBg.setPosition(tbX, pillY);
@@ -1071,7 +1155,36 @@ export class GameScene extends Phaser.Scene {
     this.muteBg.strokeCircle(0, 0, 18);
     this.muteIcon.setPosition(mbX, pillY);
     this.muteHit.setPosition(mbX, pillY);
-    this.maxPillW = Math.max(120, tbX - 62 - (margin + 36) - 14);
+    this.maxPillW = Math.max(110, tbX - 62 - (margin + 80) - 12);
+
+    const rowY = pillY + 54;
+    const rSpacing = 52;
+    const panelW = 5 * rSpacing + 16;
+    this.reactionPanelBg.clear();
+    this.reactionPanelBg.fillStyle(0x13202b, 0.98);
+    this.reactionPanelBg.fillRoundedRect(cx - panelW / 2, rowY - 32, panelW, 64, 26);
+    this.reactionPanelBg.lineStyle(2, 0xffffff, 0.16);
+    this.reactionPanelBg.strokeRoundedRect(cx - panelW / 2, rowY - 32, panelW, 64, 26);
+    this.reactionButtons.forEach((btn, i) => {
+      const bx = cx + (i - 2) * rSpacing;
+      btn.bg.clear();
+      btn.bg.setPosition(bx, rowY);
+      btn.bg.fillStyle(btn.def.color, 1);
+      btn.bg.fillCircle(0, 0, 21);
+      btn.bg.lineStyle(2, 0xffffff, 0.85);
+      btn.bg.strokeCircle(0, 0, 21);
+      btn.icon.setPosition(bx, rowY);
+      btn.hit.setPosition(bx, rowY);
+    });
+    const customX = cx + 2 * rSpacing;
+    this.customButtonBg.clear();
+    this.customButtonBg.setPosition(customX, rowY);
+    this.customButtonBg.fillStyle(0x24425a, 1);
+    this.customButtonBg.fillCircle(0, 0, 21);
+    this.customButtonBg.lineStyle(2, 0xffffff, 0.6);
+    this.customButtonBg.strokeCircle(0, 0, 21);
+    this.customButtonIcon.setPosition(customX, rowY);
+    this.customButtonHit.setPosition(customX, rowY);
 
     // sizes
     const pileH = Phaser.Math.Clamp(short ? h * 0.25 : minSide * 0.26, 68, 168);
@@ -1654,6 +1767,228 @@ export class GameScene extends Phaser.Scene {
     if (err) return;
     if (seat === this.mySeat) haptic('cardError');
     this.afterStateChange();
+  }
+
+  // ---------- reactions & quick messages ----------
+
+  toggleReactions() {
+    if (this.chatOpen) return;
+    this.reactionsOpen = !this.reactionsOpen;
+    haptic('tick');
+    this.render();
+  }
+
+  pickReaction(index) {
+    const def = REACTIONS[index];
+    this.reactionsOpen = false;
+    if (def) {
+      haptic('tick');
+      this.sendReaction({ kind: 'icon', value: def.key });
+    }
+    this.render();
+  }
+
+  sendReaction(payload) {
+    const now = Date.now();
+    if (now - this.lastReactionAt < 350) return;
+    this.lastReactionAt = now;
+    if (this.mode !== 'solo' && this.room) this.room.sendReaction(payload);
+    if (this.mySeat >= 0) this.showReaction(this.mySeat, payload);
+  }
+
+  onRemoteReaction(from, payload) {
+    if (!this.state || !Array.isArray(this.state.seats)) return;
+    const seat = this.state.seats.findIndex((s) => s.id === from);
+    if (seat < 0) return;
+    this.showReaction(seat, payload);
+  }
+
+  showReaction(seat, payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const size = this.scale.gameSize;
+    const W = size.width;
+    const H = size.height;
+    const margin = Math.max(10, Math.min(W, H) * 0.035);
+    let x;
+    let y;
+    if (seat === this.mySeat) {
+      x = this.handMetrics.cx;
+      y = Math.max(150, this.handMetrics.handY - this.handMetrics.handH * 1.25);
+    } else {
+      const rect = this.chipRects.find((r) => r.index === seat);
+      if (rect) {
+        x = rect.x + rect.w / 2;
+        y = rect.y + rect.h + 34;
+      } else {
+        x = this.handMetrics.cx;
+        y = 140;
+      }
+    }
+    x = Phaser.Math.Clamp(x, margin + 50, W - margin - 50);
+    y = Phaser.Math.Clamp(y, 96, H - 170);
+
+    const objs = [];
+    if (payload.kind === 'icon') {
+      const def = REACTIONS.find((r) => r.key === payload.value);
+      if (!def) return;
+      const gfx = this.add.graphics().setDepth(60);
+      gfx.fillStyle(0x000000, 0.25);
+      gfx.fillCircle(0, 3, 23);
+      gfx.fillStyle(def.color, 1);
+      gfx.fillCircle(0, 0, 22);
+      gfx.lineStyle(2, 0xffffff, 0.9);
+      gfx.strokeCircle(0, 0, 22);
+      gfx.fillStyle(def.color, 1);
+      gfx.fillTriangle(-8, 16, 8, 16, 0, 30);
+      gfx.setPosition(x, y);
+      const icon = this.add.image(x, y, `icon-${def.icon}`).setDepth(61).setScale(0.3);
+      objs.push(gfx, icon);
+    } else if (payload.kind === 'text') {
+      const raw = typeof payload.value === 'string' ? payload.value : '';
+      const text = raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
+      if (!text) return;
+      const label = this.add
+        .text(x, y, text, {
+          fontFamily: FONT,
+          fontSize: '14px',
+          fontStyle: '700',
+          color: '#14161c',
+          align: 'center',
+          wordWrap: { width: 170 }
+        })
+        .setOrigin(0.5)
+        .setDepth(61);
+      const bw = Math.min(216, Math.max(54, label.width + 26));
+      const bh = Math.max(34, label.height + 18);
+      const gfx = this.add.graphics().setDepth(60);
+      gfx.fillStyle(0x000000, 0.22);
+      gfx.fillRoundedRect(-bw / 2 + 1, -bh / 2 + 3, bw, bh, 14);
+      gfx.fillStyle(0xfff7e0, 1);
+      gfx.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 14);
+      gfx.lineStyle(1.5, 0x14161c, 0.25);
+      gfx.strokeRoundedRect(-bw / 2, -bh / 2, bw, bh, 14);
+      gfx.fillStyle(0xfff7e0, 1);
+      gfx.fillTriangle(-8, bh / 2 - 2, 8, bh / 2 - 2, 0, bh / 2 + 12);
+      gfx.setPosition(x, y);
+      objs.push(gfx, label);
+    } else {
+      return;
+    }
+
+    const bases = objs.map((o) => o.scaleX);
+    objs.forEach((o, i) => {
+      o.setAlpha(0);
+      o.setScale(bases[i] * 0.4);
+      this.tweens.add({ targets: o, scale: bases[i], duration: 200, ease: 'Back.easeOut' });
+    });
+    this.tweens.add({
+      targets: objs,
+      alpha: 1,
+      y: '-=6',
+      duration: 200,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        this.time.delayedCall(1500, () => {
+          if (!objs.length || !objs[0].active) return;
+          this.tweens.add({
+            targets: objs,
+            y: '-=26',
+            alpha: 0,
+            duration: 420,
+            ease: 'Sine.easeIn',
+            onComplete: () => objs.forEach((o) => o.destroy())
+          });
+        });
+      }
+    });
+  }
+
+  openChatInput() {
+    if (this.chatOpen) return;
+    this.reactionsOpen = false;
+    this.chatOpen = true;
+    haptic('tick');
+    if (this.input.keyboard) this.input.keyboard.enabled = false;
+    const size = this.scale.gameSize;
+    this.chatDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.55).setDepth(70).setInteractive();
+    this.chatDim.setPosition(size.width / 2, size.height / 2).setScale(size.width / 100, size.height / 100);
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'position:fixed;left:50%;top:30%;transform:translateX(-50%);z-index:30;display:flex;flex-direction:column;align-items:center;gap:10px;width:min(300px,84vw);';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = CHAT_MAX;
+    input.placeholder = 'Say something…';
+    input.setAttribute('autocomplete', 'off');
+    input.style.cssText =
+      'width:100%;padding:13px 14px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:700 17px -apple-system,system-ui,sans-serif;text-align:center;outline:none;box-sizing:border-box;';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.textContent = 'Send';
+    sendBtn.style.cssText =
+      'width:100%;padding:12px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 17px -apple-system,system-ui,sans-serif;cursor:pointer;';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText =
+      'width:100%;padding:10px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 14px -apple-system,system-ui,sans-serif;cursor:pointer;';
+    wrap.appendChild(input);
+    wrap.appendChild(sendBtn);
+    wrap.appendChild(cancelBtn);
+    document.body.appendChild(wrap);
+    this.chatWrap = wrap;
+    this.chatInput = input;
+
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.submitChat();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        this.closeChatInput();
+      }
+    });
+    sendBtn.addEventListener('click', () => this.submitChat());
+    cancelBtn.addEventListener('click', () => this.closeChatInput());
+    setTimeout(() => {
+      try {
+        input.focus();
+      } catch (err) {
+        /* ignore */
+      }
+    }, 80);
+    this.render();
+  }
+
+  submitChat() {
+    const raw = (this.chatInput && this.chatInput.value) || '';
+    const text = raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
+    if (!text) {
+      if (this.chatInput) {
+        try {
+          this.chatInput.focus();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    this.closeChatInput();
+    this.sendReaction({ kind: 'text', value: text });
+  }
+
+  closeChatInput() {
+    if (this.chatWrap && this.chatWrap.parentNode) this.chatWrap.parentNode.removeChild(this.chatWrap);
+    this.chatWrap = null;
+    this.chatInput = null;
+    if (this.chatDim) {
+      this.chatDim.destroy();
+      this.chatDim = null;
+    }
+    this.chatOpen = false;
+    if (this.input.keyboard) this.input.keyboard.enabled = true;
+    if (this.scene && this.scene.isActive && this.scene.isActive()) this.render();
   }
 
   updateUnoPulse() {

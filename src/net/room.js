@@ -41,6 +41,7 @@ export class Room {
     this.stateHandlers = [];
     this.actionHandlers = [];
     this.helloHandlers = [];
+    this.reactionHandlers = [];
     this.statusHandlers = [];
     this.client.onMessage((topic, payload) => this.handle(topic, payload));
     this.client.onStatus((status) => {
@@ -68,6 +69,10 @@ export class Room {
     this.statusHandlers.push(fn);
   }
 
+  onReact(fn) {
+    this.reactionHandlers.push(fn);
+  }
+
   connect() {
     return this.client.connect().then(() => {
       this.client.subscribe(`${this.base}/#`);
@@ -88,6 +93,10 @@ export class Room {
 
   sendAction(action) {
     this.client.publish(`${this.base}/act`, JSON.stringify({ from: this.client.clientId, action }));
+  }
+
+  sendReaction(reaction) {
+    this.client.publish(`${this.base}/react`, JSON.stringify({ from: this.client.clientId, reaction }));
   }
 
   close(clear) {
@@ -112,6 +121,8 @@ export class Room {
       this.actionHandlers.forEach((fn) => fn(data.from, data.action));
     } else if (kind === 'hello' && data.from && data.from !== this.client.clientId) {
       this.helloHandlers.forEach((fn) => fn(data.from, data.name || 'Guest'));
+    } else if (kind === 'react' && data.reaction && data.from !== this.client.clientId) {
+      this.reactionHandlers.forEach((fn) => fn(data.from, data.reaction));
     }
   }
 }
