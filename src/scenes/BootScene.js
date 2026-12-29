@@ -315,7 +315,7 @@ export class BootScene extends Phaser.Scene {
 
     const wrap = document.createElement('div');
     wrap.style.cssText =
-      'position:fixed;left:50%;top:24%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;align-items:center;gap:12px;width:min(280px,82vw);';
+      'position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;box-sizing:border-box;background:radial-gradient(circle at 50% 38%, #104a34 0%, #082419 62%, #061a12 100%);';
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -326,19 +326,19 @@ export class BootScene extends Phaser.Scene {
     input.spellcheck = false;
     input.placeholder = 'ROOM CODE';
     input.style.cssText =
-      'width:100%;padding:14px 12px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:800 22px -apple-system,system-ui,sans-serif;text-align:center;letter-spacing:4px;text-transform:uppercase;outline:none;box-sizing:border-box;';
+      'width:min(280px,82vw);padding:14px 12px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:800 22px -apple-system,system-ui,sans-serif;text-align:center;letter-spacing:4px;text-transform:uppercase;outline:none;box-sizing:border-box;';
 
     const joinBtn = document.createElement('button');
     joinBtn.type = 'button';
     joinBtn.textContent = 'Join';
     joinBtn.style.cssText =
-      'width:100%;padding:13px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 18px -apple-system,system-ui,sans-serif;cursor:pointer;';
+      'width:min(280px,82vw);padding:13px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 18px -apple-system,system-ui,sans-serif;cursor:pointer;';
 
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.textContent = 'Cancel';
     cancelBtn.style.cssText =
-      'width:100%;padding:11px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 15px -apple-system,system-ui,sans-serif;cursor:pointer;';
+      'width:min(280px,82vw);padding:11px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 15px -apple-system,system-ui,sans-serif;cursor:pointer;';
 
     wrap.appendChild(input);
     wrap.appendChild(joinBtn);
@@ -412,7 +412,7 @@ export class BootScene extends Phaser.Scene {
 
     const wrap = document.createElement('div');
     wrap.style.cssText =
-      'position:fixed;left:50%;top:24%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;align-items:center;gap:12px;width:min(280px,82vw);';
+      'position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;box-sizing:border-box;background:radial-gradient(circle at 50% 38%, #104a34 0%, #082419 62%, #061a12 100%);';
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -424,19 +424,19 @@ export class BootScene extends Phaser.Scene {
     input.placeholder = 'Your name';
     input.value = loadName();
     input.style.cssText =
-      'width:100%;padding:14px 12px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:800 19px -apple-system,system-ui,sans-serif;text-align:center;outline:none;box-sizing:border-box;';
+      'width:min(280px,82vw);padding:14px 12px;border-radius:16px;border:2px solid #f2c11b;background:#0b1f18;color:#fff7e0;font:800 19px -apple-system,system-ui,sans-serif;text-align:center;outline:none;box-sizing:border-box;';
 
     const okBtn = document.createElement('button');
     okBtn.type = 'button';
     okBtn.textContent = host ? 'Create room' : 'Join room';
     okBtn.style.cssText =
-      'width:100%;padding:13px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 18px -apple-system,system-ui,sans-serif;cursor:pointer;';
+      'width:min(280px,82vw);padding:13px 12px;border-radius:16px;border:none;background:#f2c11b;color:#14161c;font:800 18px -apple-system,system-ui,sans-serif;cursor:pointer;';
 
     const backBtn = document.createElement('button');
     backBtn.type = 'button';
     backBtn.textContent = 'Back';
     backBtn.style.cssText =
-      'width:100%;padding:11px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 15px -apple-system,system-ui,sans-serif;cursor:pointer;';
+      'width:min(280px,82vw);padding:11px 12px;border-radius:16px;border:1px solid rgba(255,255,255,0.35);background:rgba(11,31,24,0.9);color:#fff7e0;font:700 15px -apple-system,system-ui,sans-serif;cursor:pointer;';
 
     wrap.appendChild(input);
     wrap.appendChild(okBtn);
