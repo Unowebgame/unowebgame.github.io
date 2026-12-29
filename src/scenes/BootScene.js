@@ -241,12 +241,24 @@ export class BootScene extends Phaser.Scene {
     });
 
     this.scale.on('resize', this.layout, this);
+    this.onWinResize = () => this.layout(this.scale.gameSize);
+    window.addEventListener('resize', this.onWinResize);
+    window.addEventListener('orientationchange', this.onWinResize);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.layout, this);
+      window.removeEventListener('resize', this.onWinResize);
+      window.removeEventListener('orientationchange', this.onWinResize);
       this.removeCodeEntry();
       this.removeNameEntry();
     });
     this.layout(this.scale.gameSize);
+    // Browser chrome can settle a moment after the menu opens (especially when
+    // coming back from a game), so fit the menu again once things are still.
+    const refit = () => {
+      if (this.scene && this.scene.isActive && this.scene.isActive()) this.layout(this.scale.gameSize);
+    };
+    this.time.delayedCall(60, refit);
+    this.time.delayedCall(400, refit);
     if (this.pendingJoin) this.openNameEntry(this.pendingJoin);
   }
 

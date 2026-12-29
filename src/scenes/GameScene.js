@@ -1972,16 +1972,6 @@ export class GameScene extends Phaser.Scene {
 
     this.drawImage.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y).setScale(this.pileScale);
     this.drawCaption.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y + pileH / 2 + 16);
-    const doubtX = Math.max(margin + 44, this.pilePositions.draw.x - pileW / 2 - 48);
-    const doubtY = this.pilePositions.draw.y;
-    this.doubtBg.clear();
-    this.doubtBg.setPosition(doubtX, doubtY);
-    this.doubtBg.fillStyle(0xffb347, 1);
-    this.doubtBg.fillRoundedRect(-42, -18, 84, 36, 18);
-    this.doubtBg.lineStyle(2, 0xffffff, 0.85);
-    this.doubtBg.strokeRoundedRect(-42, -18, 84, 36, 18);
-    this.doubtText.setPosition(doubtX, doubtY);
-    this.doubtHit.setPosition(doubtX, doubtY);
     this.discardImage
       .setPosition(this.pilePositions.discard.x, this.pilePositions.discard.y)
       .setScale(this.pileScale);
@@ -1992,6 +1982,19 @@ export class GameScene extends Phaser.Scene {
     msgY = Math.max(cy + pileH / 2 + 26, Math.min(msgY, handTop - 52));
     this.messageText.setPosition(cx, msgY);
     this.messageText.setWordWrapWidth(Math.min(w - margin * 2, 400));
+
+    // Doubt button: centred in the gap below the piles and above the message,
+    // well clear of the draw pile so drawing never taps it by mistake.
+    const doubtX = cx;
+    const doubtY = Math.min(msgY - 24, Math.max(cy + pileH / 2 + 32, msgY - 42));
+    this.doubtBg.clear();
+    this.doubtBg.setPosition(doubtX, doubtY);
+    this.doubtBg.fillStyle(0xffb347, 1);
+    this.doubtBg.fillRoundedRect(-42, -18, 84, 36, 18);
+    this.doubtBg.lineStyle(2, 0xffffff, 0.85);
+    this.doubtBg.strokeRoundedRect(-42, -18, 84, 36, 18);
+    this.doubtText.setPosition(doubtX, doubtY);
+    this.doubtHit.setPosition(doubtX, doubtY);
 
     // hand
     const state = this.state;
