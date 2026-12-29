@@ -56,11 +56,21 @@ export function createGame(seats, previous) {
   const matchDone = !!previous && previous.matchWinner !== null && previous.matchWinner !== undefined;
   const carry = sameSeats && !matchDone;
   const round = carry ? (previous.round || 1) + 1 : 1;
+  const zeroTally = () => ({ red: 0, yellow: 0, green: 0, blue: 0 });
+  const carriedTally =
+    carry && Array.isArray(previous.colorTally) && previous.colorTally.length === seats.length
+      ? previous.colorTally.map((t) => Object.assign(zeroTally(), t))
+      : seats.map(zeroTally);
   return {
     rev: 1,
     host: '',
     code: '',
-    seats: seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot })),
+    seats: seats.map((s) =>
+      s.bot
+        ? { id: s.id, name: s.name, bot: true, level: s.level || 'normal' }
+        : { id: s.id, name: s.name, bot: false }
+    ),
+    colorTally: carriedTally,
     hands,
     deck,
     discard: [top],
@@ -184,6 +194,12 @@ export function applyAction(state, seat, action) {
     if (card.color === 'wild' && !COLORS.includes(action.color)) return 'Pick a color.';
 
     const newColor = card.color === 'wild' ? action.color : card.color;
+    if (!Array.isArray(state.colorTally) || state.colorTally.length !== state.seats.length) {
+      state.colorTally = state.seats.map(() => ({ red: 0, yellow: 0, green: 0, blue: 0 }));
+    }
+    if (card.color !== 'wild' && state.colorTally[seat]) {
+      state.colorTally[seat][card.color] = (state.colorTally[seat][card.color] || 0) + 1;
+    }
     hand.splice(index, 1);
     state.discard.push(code);
     state.color = newColor;
@@ -291,61 +307,147 @@ export function applyAction(state, seat, action) {
   return 'Unknown action.';
 }
 
-function bestColor(state, seat) {
+function ownColorCounts(state, seat) {
   const counts = { red: 0, yellow: 0, green: 0, blue: 0 };
-  for (const code of state.hands[seat]) {
+  for (const code of state.hands[seat] || []) {
     const card = parseCard(code);
     if (card.color !== 'wild') counts[card.color] += 1;
   }
+  return counts;
+}
+
+// Normal names the colour it holds most, Easy picks at random, and Hard
+// watches which colours the opponents keep discarding and names the one they
+// are shortest of, breaking ties with its own hand.
+function chooseWildColor(state, seat, level) {
+  if (level === 'easy') {
+    return COLORS[Math.floor(Math.random() * COLORS.length)];
+  }
+  const own = ownColorCounts(state, seat);
+  if (level === 'hard') {
+    const tally = Array.isArray(state.colorTally) ? state.colorTally : [];
+    let best = COLORS[0];
+    let bestOpp = Infinity;
+    let bestOwn = -1;
+    for (const color of COLORS) {
+      let opp = 0;
+      for (let i = 0; i < state.seats.length; i++) {
+        if (i === seat) continue;
+        const t = tally[i];
+        if (t && t[color]) opp += t[color];
+      }
+      if (opp < bestOpp || (opp === bestOpp && own[color] > bestOwn)) {
+        best = color;
+        bestOpp = opp;
+        bestOwn = own[color];
+      }
+    }
+    return best;
+  }
   let best = COLORS[0];
   for (const color of COLORS) {
-    if (counts[color] > counts[best]) best = color;
+    if (own[color] > own[best]) best = color;
   }
   return best;
 }
 
-function playActionFor(state, seat, index) {
+function playActionFor(state, seat, index, level) {
   const code = state.hands[seat][index];
   const action = { type: 'play', index };
-  if (code && code.startsWith('w:')) action.color = bestColor(state, seat);
+  if (code && code.startsWith('w:')) action.color = chooseWildColor(state, seat, level);
   return action;
 }
 
-// A simple heuristic opponent: play a drawn card if it can, otherwise draw,
-// and prefer action cards and high numbers over low ones.
+function pickEasy(cards) {
+  return cards[Math.floor(Math.random() * cards.length)];
+}
+
+// The opponent's brain, by difficulty:
+//   easy   — any legal card, chosen at random
+//   normal — prefers action cards and high numbers
+//   hard   — like normal, but holds its wild cards back until they hurt most
+//            (an opponent about to go out) and reads opponents' discards to
+//            pick the weakest colour for them
 export function aiAction(state, seat) {
   const hand = state.hands[seat];
   if (!hand || hand.length === 0) return { type: 'draw' };
+  const info = state.seats[seat] || {};
+  const level = info.level === 'easy' || info.level === 'hard' ? info.level : 'normal';
   if (hand.length === 1 && !(state.called && state.called[seat])) {
     return { type: 'uno' };
   }
   if (state.pending && state.pending.count > 0) {
+    const options = [];
     for (let i = 0; i < hand.length; i++) {
-      if (parseCard(hand[i]).type === state.pending.type) return playActionFor(state, seat, i);
+      if (parseCard(hand[i]).type === state.pending.type) options.push(i);
     }
-    return { type: 'draw' };
+    if (options.length === 0) return { type: 'draw' };
+    const idx = level === 'easy' ? pickEasy(options) : options[0];
+    return playActionFor(state, seat, idx, level);
   }
   if (state.drawn && state.drawn.seat === seat) {
+    if (level === 'easy') {
+      const options = [];
+      for (let i = 0; i < hand.length; i++) if (isPlayable(state, hand[i])) options.push(i);
+      if (options.length > 0) return playActionFor(state, seat, pickEasy(options), level);
+      return { type: 'pass' };
+    }
     const idx = hand.lastIndexOf(state.drawn.code);
-    if (idx >= 0) return playActionFor(state, seat, idx);
+    if (idx >= 0) return playActionFor(state, seat, idx, level);
     return { type: 'pass' };
   }
-  const top = state.discard[state.discard.length - 1];
-  let best = -1;
-  let bestScore = -1;
+
+  const options = [];
   for (let i = 0; i < hand.length; i++) {
-    if (!canPlayCard(hand[i], top, state.color)) continue;
-    const card = parseCard(hand[i]);
+    if (isPlayable(state, hand[i])) options.push(i);
+  }
+  if (options.length === 0) return { type: 'draw' };
+  if (level === 'easy') {
+    return playActionFor(state, seat, pickEasy(options), level);
+  }
+
+  const parsed = options.map((i) => ({ i, card: parseCard(hand[i]) }));
+
+  if (level === 'hard') {
+    const oppLow = state.seats.some(
+      (s, idx) =>
+        idx !== seat &&
+        Array.isArray(state.hands[idx]) &&
+        state.hands[idx].length > 0 &&
+        state.hands[idx].length <= 2
+    );
+    const wild4 = parsed.find((c) => c.card.type === 'wild4');
+    if (oppLow && wild4) return playActionFor(state, seat, wild4.i, level);
+    const plain = parsed.filter((c) => c.card.color !== 'wild');
+    const pool = plain.length > 0 ? plain : parsed;
+    let best = pool[0];
+    let bestScore = -1;
+    for (const c of pool) {
+      let score;
+      if (c.card.type === 'draw2') score = oppLow ? 9 : 5;
+      else if (c.card.type === 'skip' || c.card.type === 'reverse') score = oppLow ? 8 : 4;
+      else if (c.card.color === 'wild') score = 2;
+      else score = 2 + c.card.value / 10;
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return playActionFor(state, seat, best.i, level);
+  }
+
+  let best = parsed[0];
+  let bestScore = -1;
+  for (const c of parsed) {
     let score;
-    if (card.type === 'draw2') score = 5;
-    else if (card.type === 'skip' || card.type === 'reverse') score = 4;
-    else if (card.color === 'wild') score = 3;
-    else score = 2 + card.value / 10;
+    if (c.card.type === 'draw2') score = 5;
+    else if (c.card.type === 'skip' || c.card.type === 'reverse') score = 4;
+    else if (c.card.color === 'wild') score = 3;
+    else score = 2 + c.card.value / 10;
     if (score > bestScore) {
       bestScore = score;
-      best = i;
+      best = c;
     }
   }
-  if (best < 0) return { type: 'draw' };
-  return playActionFor(state, seat, best);
+  return playActionFor(state, seat, best.i, level);
 }

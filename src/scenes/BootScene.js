@@ -1,6 +1,7 @@
 import { buildCardTextures, CARD_TEXTURE_H } from '../art/cards.js';
 import { haptic } from '../haptics.js';
 import { makeButton } from '../ui/button.js';
+import { DIFFICULTIES, DIFFICULTY_LABELS, loadDifficulty, saveDifficulty } from '../game/settings.js';
 
 const FONT = '-apple-system, system-ui, sans-serif';
 
@@ -36,6 +37,7 @@ export class BootScene extends Phaser.Scene {
 
     this.starting = false;
     this.codeEntryOpen = false;
+    this.difficulty = loadDifficulty();
     this.codeWrap = null;
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
 
@@ -117,6 +119,31 @@ export class BootScene extends Phaser.Scene {
       onClick: () => this.openCodeEntry()
     });
 
+    this.diffCaption = this.add
+      .text(0, 0, 'Opponent level', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: '700',
+        color: '#8fb7a3'
+      })
+      .setOrigin(0.5)
+      .setDepth(6);
+    this.diffButtons = DIFFICULTIES.map((level) => {
+      const bg = this.add.graphics().setDepth(6);
+      const text = this.add
+        .text(0, 0, DIFFICULTY_LABELS[level], {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: '800',
+          color: '#fff7e0'
+        })
+        .setOrigin(0.5)
+        .setDepth(7);
+      const hit = this.add.rectangle(0, 0, 88, 44, 0, 0).setDepth(8).setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => this.setDifficulty(level));
+      return { level, bg, text, hit };
+    });
+
     this.hint = this.add
       .text(0, 0, '', {
         fontFamily: FONT,
@@ -149,6 +176,14 @@ export class BootScene extends Phaser.Scene {
     haptic('cardPlay');
     this.removeCodeEntry();
     this.time.delayedCall(50, () => this.scene.start('Game', data));
+  }
+
+  setDifficulty(level) {
+    if (!DIFFICULTIES.includes(level) || level === this.difficulty) return;
+    this.difficulty = level;
+    saveDifficulty(level);
+    haptic('tick');
+    this.layout(this.scale.gameSize);
   }
 
   // A real text field over the canvas, because Android browsers and in-app
@@ -257,6 +292,7 @@ export class BootScene extends Phaser.Scene {
     this.cameras.resize(w, h);
 
     const minSide = Math.min(w, h);
+    const tight = h < 700;
 
     this.bg.clear();
     this.bg.fillStyle(0x0e3b2a, 1);
@@ -266,33 +302,86 @@ export class BootScene extends Phaser.Scene {
     this.bg.fillStyle(0x0a2e21, 0.35);
     this.bg.fillEllipse(w / 2, h * 0.42, minSide * 0.8, minSide * 0.8);
 
-    const cardH = Phaser.Math.Clamp(minSide * 0.26, 100, 190);
+    const cardH = Phaser.Math.Clamp(
+      tight ? Math.min(minSide * 0.2, h * 0.17) : Math.min(minSide * 0.26, h * 0.2),
+      64,
+      190
+    );
     const scale = cardH / CARD_TEXTURE_H;
-    const fanY = Math.min(h * 0.3, h * 0.5 - cardH * 0.4);
+    const fanY = tight ? 22 : Math.min(h * 0.28, h * 0.5 - cardH * 0.4);
     const spread = cardH * 0.34;
     this.fan.forEach((img, i) => {
       img.setPosition(w / 2 + (i - 2) * spread, fanY + Math.abs(i - 2) * cardH * 0.04);
       img.setScale(scale);
     });
 
-    const titleSize = Phaser.Math.Clamp(minSide * 0.125, 46, 88);
+    const titleSize = Phaser.Math.Clamp(minSide * (tight ? 0.1 : 0.12), tight ? 38 : 44, 88);
     this.title.setFontSize(titleSize);
     this.title.setPosition(w / 2, fanY + cardH * 0.84);
 
-    const subY = this.title.y + titleSize * 0.72 + 26;
-    this.subtitle.setFontSize(Phaser.Math.Clamp(minSide * 0.04, 12, 15));
-    this.subtitle.setPosition(w / 2, subY);
+    this.subtitle.setVisible(!tight);
+    let cursor = this.title.y + titleSize * 0.5 + (tight ? 26 : 34);
+    if (!tight) {
+      const subY = cursor + 16;
+      this.subtitle.setFontSize(Phaser.Math.Clamp(minSide * 0.04, 12, 15));
+      this.subtitle.setPosition(w / 2, subY);
+      cursor = subY + this.subtitle.height / 2 + 34;
+    }
 
-    const soloY = subY + this.subtitle.height / 2 + 74;
-    const createY = soloY + 68;
-    const joinY = createY + 60;
+    const btnScale = tight ? 0.85 : 1;
+    const scaleButton = (btn, s) => {
+      btn.bg.setScale(s);
+      btn.text.setScale(s);
+      btn.hit.setScale(s);
+    };
+
+    const soloY = cursor + 29 * btnScale;
     this.soloButton.setPosition(w / 2, soloY);
+    scaleButton(this.soloButton, btnScale);
+    cursor = soloY + 29 * btnScale + (tight ? 16 : 24);
+
+    this.diffCaption.setVisible(!tight);
+    if (!tight) {
+      this.diffCaption.setPosition(w / 2, cursor + 7);
+      cursor += 7 + 15;
+    }
+    const diffY = cursor + 21;
+    const diffGap = Math.min(98, (w - 32) / 3);
+    this.diffButtons.forEach((btn, i) => {
+      const x = w / 2 + (i - 1) * diffGap;
+      const selected = btn.level === this.difficulty;
+      btn.bg.clear();
+      btn.bg.setPosition(x, diffY);
+      if (selected) {
+        btn.bg.fillStyle(0xf2c11b, 1);
+        btn.bg.fillRoundedRect(-43, -20, 86, 40, 20);
+        btn.bg.lineStyle(2, 0xffffff, 0.85);
+        btn.bg.strokeRoundedRect(-43, -20, 86, 40, 20);
+        btn.text.setColor('#14161c');
+      } else {
+        btn.bg.fillStyle(0x0b1f18, 0.92);
+        btn.bg.fillRoundedRect(-43, -20, 86, 40, 20);
+        btn.bg.lineStyle(1.5, 0xffffff, 0.32);
+        btn.bg.strokeRoundedRect(-43, -20, 86, 40, 20);
+        btn.text.setColor('#fff7e0');
+      }
+      btn.text.setPosition(x, diffY);
+      btn.hit.setPosition(x, diffY);
+    });
+    cursor = diffY + 20 + (tight ? 14 : 22);
+
+    const createY = cursor + 26 * btnScale;
     this.createButton.setPosition(w / 2, createY);
+    scaleButton(this.createButton, btnScale);
+    cursor = createY + 26 * btnScale + (tight ? 10 : 14);
+
+    const joinY = cursor + 26 * btnScale;
     this.joinButton.setPosition(w / 2, joinY);
+    scaleButton(this.joinButton, btnScale);
 
     if (!this.codeEntryOpen) {
       this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
     }
-    this.hint.setPosition(w / 2, Math.min(h - 22, joinY + 48));
+    this.hint.setPosition(w / 2, Math.min(h - 14, joinY + 26 * btnScale + 22));
   }
 }
