@@ -1,11 +1,13 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
-import { createGame, applyAction, applyLeave, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
+import { createGame, applyAction, applyLeave, aiAction, isPlayable, matchTargetOf, MATCH_TARGETS } from '../game/engine.js';
 import {
   cleanName,
   loadDifficulty,
   loadPlayers,
   loadVoiceMuted,
-  saveVoiceMuted
+  saveVoiceMuted,
+  loadTarget,
+  saveTarget
 } from '../game/settings.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { VoiceChat } from '../net/voice.js';
@@ -109,6 +111,7 @@ export class GameScene extends Phaser.Scene {
     this.chatDim = null;
     this.lastReactionAt = 0;
     this.voiceMuted = loadVoiceMuted();
+    this.matchTarget = loadTarget();
     this.voice = null;
     this.voiceSeatsKey = '';
 
@@ -363,6 +366,27 @@ export class GameScene extends Phaser.Scene {
       onClick: () => this.goHome()
     });
 
+    // match target picker (host only, in the lobby)
+    this.targetLabel = this.add
+      .text(0, 0, 'Match target', { fontFamily: FONT, fontSize: '12px', fontStyle: '700', color: '#9fb3c2' })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.targetPills = MATCH_TARGETS.map((value) => {
+      const rect = this.add
+        .rectangle(0, 0, 56, 30, 0x0b1f18, 0.92)
+        .setStrokeStyle(1.5, 0xffffff, 0.25)
+        .setDepth(58)
+        .setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => this.setLobbyTarget(value));
+      const text = this.add
+        .text(0, 0, String(value), { fontFamily: FONT, fontSize: '14px', fontStyle: '800', color: '#fff7e0' })
+        .setOrigin(0.5)
+        .setDepth(59);
+      return { value, rect, text };
+    });
+    this.targetItems = [this.targetLabel, ...this.targetPills.flatMap((p) => [p.rect, p.text])];
+    this.targetItems.forEach((item) => item.setVisible(false));
+
     // color picker
     this.pickDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.6).setDepth(55).setInteractive();
     this.pickDim.on('pointerdown', () => this.closeColorPicker());
@@ -612,11 +636,17 @@ export class GameScene extends Phaser.Scene {
       ? this.state.seats.filter((s) => !s.left).map((s) => ({ id: s.id, name: s.name }))
       : [{ id: this.myId, name: cleanName(this.myNameRaw, 'Host') }];
     if (!seats.length) seats.push({ id: this.myId, name: cleanName(this.myNameRaw, 'Host') });
+    if (this.state && MATCH_TARGETS.includes(this.state.matchTarget)) {
+      this.matchTarget = this.state.matchTarget;
+    } else if (!MATCH_TARGETS.includes(this.matchTarget)) {
+      this.matchTarget = loadTarget();
+    }
     this.state = {
       status: 'lobby',
       host: this.myId,
       code: this.code,
       seats,
+      matchTarget: this.matchTarget,
       hands: [],
       deck: [],
       discard: [],
@@ -638,6 +668,17 @@ export class GameScene extends Phaser.Scene {
     this.state.host = this.myId;
     this.state.code = this.code;
     this.room.publishState(this.state);
+  }
+
+  setLobbyTarget(points) {
+    if (this.mode !== 'host' || !this.state || this.state.status !== 'lobby') return;
+    if (!MATCH_TARGETS.includes(points) || points === this.matchTarget) return;
+    this.matchTarget = points;
+    saveTarget(points);
+    this.state.matchTarget = points;
+    haptic('tick');
+    this.publishState();
+    this.render();
   }
 
   onGuestHello(from, name) {
@@ -770,6 +811,7 @@ export class GameScene extends Phaser.Scene {
       applyLeave(this.state, seat);
       this.state.host = this.myId;
       this.state.code = this.code;
+      this.matchTarget = matchTargetOf(this.state);
       this.publishState();
       this.render();
       return;
@@ -1066,6 +1108,11 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.endItems.forEach((item) => item.setVisible(this.endVisible));
+    const showTargets = lobbyReal && this.mode === 'host';
+    this.targetItems.forEach((item) => item.setVisible(showTargets));
+    this.targetPills.forEach((pill) => {
+      if (pill.rect.input) pill.rect.input.enabled = showTargets;
+    });
     const endActive = state && Array.isArray(state.seats) ? state.seats.filter((s) => !s.left).length : 0;
     this.playAgainButton.setVisible(
       this.endVisible && (this.mode === 'solo' || (this.mode === 'host' && endActive >= 2))
@@ -1201,13 +1248,14 @@ export class GameScene extends Phaser.Scene {
       } else if (state.status === 'lobby') {
         const seats = (state.seats || []).filter((s) => !s.left);
         const mine = seats.some((s) => s.id === this.myId);
+        const target = matchTargetOf(state);
         this.lobbyTitle.setText(`Room ${this.code}`);
         if (this.mode === 'host') {
-          this.lobbyInfo.setText(`${seats.length}/8 players — share the link, then start`);
+          this.lobbyInfo.setText(`${seats.length}/8 players — first to ${target} pts — share the link, then start`);
         } else if (!mine) {
           this.lobbyInfo.setText(this.connectionLabel || 'Joining room…');
         } else {
-          this.lobbyInfo.setText(`Waiting for the host to start…  (${seats.length}/8)`);
+          this.lobbyInfo.setText(`Waiting for host… (${seats.length}/8) — first to ${target} pts`);
         }
         this.lobbyPlayers.setText(
           seats.map((s, i) => `${i + 1}. ${s.name}${s.id === this.myId ? '  (you)' : ''}`).join('\n')
@@ -1270,11 +1318,13 @@ export class GameScene extends Phaser.Scene {
         this.endHint.setText(
           matchOver
             ? 'Start a new match, or go back to the lobby for new players.'
-            : `Next round keeps these scores. First to ${MATCH_TARGET} wins.`
+            : `Next round keeps these scores. First to ${matchTargetOf(state)} wins.`
         );
       } else {
         this.endHint.setText(
-          matchOver ? 'Start a new match to reset the scores.' : `Next round keeps these scores. First to ${MATCH_TARGET} wins.`
+          matchOver
+            ? 'Start a new match to reset the scores.'
+            : `Next round keeps these scores. First to ${matchTargetOf(state)} wins.`
         );
       }
     }
@@ -1593,7 +1643,7 @@ export class GameScene extends Phaser.Scene {
 
     // lobby overlay
     const lw = Math.min(w * 0.9, 380);
-    const lh = Math.min(h * 0.82, 440);
+    const lh = Math.min(h * 0.86, 480);
     const lTop = h / 2 - lh / 2;
     this.lobbyDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
     this.lobbyPanel.clear();
@@ -1610,8 +1660,26 @@ export class GameScene extends Phaser.Scene {
     this.shareButton.setPosition(cx, shareY);
     this.startButton.setPosition(cx, startY);
     this.leaveButton.setPosition(cx, leaveY);
-    const listTop = lTop + 100;
-    const listBottom = shareY - 28;
+
+    // match target picker (host lobby): a label over four pills
+    const targetY = lTop + 144;
+    this.targetLabel.setPosition(cx, lTop + 114);
+    const pillW = Math.max(48, Math.min(62, (lw - 56) / 4 - 8));
+    const pillStep = pillW + 8;
+    const target = MATCH_TARGETS.includes(this.matchTarget) ? this.matchTarget : loadTarget();
+    this.targetPills.forEach((pill, i) => {
+      const px = cx + (i - 1.5) * pillStep;
+      const selected = pill.value === target;
+      pill.rect
+        .setPosition(px, targetY)
+        .setScale(pillW / 56, 1)
+        .setFillStyle(selected ? 0xf2c11b : 0x0b1f18, selected ? 1 : 0.92)
+        .setStrokeStyle(selected ? 2 : 1.5, 0xffffff, selected ? 0.85 : 0.25);
+      pill.text.setPosition(px, targetY).setColor(selected ? '#14161c' : '#fff7e0');
+    });
+
+    const listTop = lTop + (this.mode === 'host' ? 170 : 102);
+    const listBottom = shareY - 24;
     this.lobbyPlayers.setPosition(cx, (listTop + listBottom) / 2);
 
     // end overlay

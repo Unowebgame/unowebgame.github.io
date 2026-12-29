@@ -71,6 +71,7 @@ export function createGame(seats, previous) {
       : seats.map(zeroTally);
   let firstTurn = seats.findIndex((s) => !s.left);
   if (firstTurn < 0) firstTurn = 0;
+  const matchTarget = matchTargetOf(previous);
   return {
     rev: 1,
     host: '',
@@ -92,12 +93,13 @@ export function createGame(seats, previous) {
     pending: null,
     scores: seats.map((s, i) => (carry ? previous.scores[i] || 0 : 0)),
     round,
+    matchTarget,
     roundPoints: 0,
     matchWinner: null,
     status: 'playing',
     winner: null,
     log: carry
-      ? `Round ${round} — first to ${MATCH_TARGET} points wins the match.`
+      ? `Round ${round} — first to ${matchTarget} points wins the match.`
       : 'Game started — match the color or the number.',
     updated: Date.now()
   };
@@ -125,7 +127,14 @@ export function isPlayable(state, code) {
   return canPlayCard(code, top, state.color);
 }
 
-export const MATCH_TARGET = 100;
+export const MATCH_TARGETS = [100, 200, 300, 500];
+export const MATCH_TARGET = MATCH_TARGETS[0];
+
+// The points a match plays to: the room host picks one of MATCH_TARGETS.
+export function matchTargetOf(state) {
+  const value = state && state.matchTarget;
+  return MATCH_TARGETS.includes(value) ? value : MATCH_TARGET;
+}
 
 export function handPoints(cards) {
   let total = 0;
@@ -148,7 +157,7 @@ function scoreRound(state, winner) {
   }
   state.scores[winner] = (state.scores[winner] || 0) + points;
   state.roundPoints = points;
-  if (state.scores[winner] >= MATCH_TARGET) state.matchWinner = winner;
+  if (state.scores[winner] >= matchTargetOf(state)) state.matchWinner = winner;
   return points;
 }
 
@@ -158,7 +167,7 @@ function endRound(state, seat, code) {
   state.winner = seat;
   const points = scoreRound(state, seat);
   if (state.matchWinner === seat) {
-    state.log = `${name} played ${describeCard(code)} and won the round for ${points} points — reaching ${MATCH_TARGET}!`;
+    state.log = `${name} played ${describeCard(code)} and won the round for ${points} points — reaching ${matchTargetOf(state)}!`;
   } else {
     state.log = `${name} played ${describeCard(code)} and won the round! +${points} points.`;
   }

@@ -50,6 +50,29 @@ export function savePlayers(count) {
   }
 }
 
+const TARGET_KEY = 'uno-target';
+
+export const TARGET_POINTS = [100, 200, 300, 500];
+
+export function loadTarget() {
+  try {
+    const value = Number(window.localStorage.getItem(TARGET_KEY));
+    if (TARGET_POINTS.includes(value)) return value;
+  } catch (err) {
+    /* ignore */
+  }
+  return 100;
+}
+
+export function saveTarget(points) {
+  if (!TARGET_POINTS.includes(points)) return;
+  try {
+    window.localStorage.setItem(TARGET_KEY, String(points));
+  } catch (err) {
+    /* ignore */
+  }
+}
+
 const VOICE_KEY = 'uno-voice-muted';
 
 export function loadVoiceMuted() {
