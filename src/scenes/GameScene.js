@@ -1,5 +1,14 @@
-import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
-import { createGame, applyAction, applyLeave, aiAction, isPlayable, matchTargetOf, MATCH_TARGETS } from '../game/engine.js';
+import { COLORS, COLOR_INT, cardTextureKey, colorsFor } from '../game/deck.js';
+import {
+  createGame,
+  applyAction,
+  applyLeave,
+  aiAction,
+  isPlayable,
+  matchTargetOf,
+  MATCH_TARGETS,
+  hasPending
+} from '../game/engine.js';
 import {
   cleanName,
   loadDifficulty,
@@ -48,6 +57,7 @@ export class GameScene extends Phaser.Scene {
 
   init(data) {
     this.mode = data && data.mode ? data.mode : 'solo';
+    this.gameMode = data && data.gameMode === 'flip' ? 'flip' : 'classic';
     this.code = data && data.code
       ? String(data.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
       : '';
@@ -55,7 +65,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   create() {
-    if (!this.textures.exists('card-back')) buildCardTextures(this);
+    if (!this.textures.exists('card-back-dark')) buildCardTextures(this);
     if (!this.textures.exists('emoji-thumbs-up')) buildEmojiTextures(this);
 
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
@@ -136,6 +146,29 @@ export class GameScene extends Phaser.Scene {
     } catch (err) {
       /* ignore */
     }
+  }
+
+  // ---------- UNO Flip helpers ----------
+
+  // Which face of the cards is showing ('light' or 'dark').
+  side() {
+    return this.state && this.state.mode === 'flip' && this.state.side === 'dark' ? 'dark' : 'light';
+  }
+
+  cardFaceKey(code) {
+    return cardTextureKey(code, this.side());
+  }
+
+  backFaceKey() {
+    return this.side() === 'dark' ? 'card-back-dark' : 'card-back';
+  }
+
+  palette() {
+    return colorsFor(this.side());
+  }
+
+  pendingOn(state) {
+    return hasPending(state);
   }
 
   // ---------- objects ----------
@@ -399,12 +432,12 @@ export class GameScene extends Phaser.Scene {
       .text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: '600', color: '#b9c8d6' })
       .setOrigin(0.5)
       .setDepth(59);
-    this.colorButtons = COLORS.map((color) => {
+    this.colorButtons = Array.from({ length: 4 }, () => {
       const rect = this.add
-        .rectangle(0, 0, 62, 62, COLOR_INT[color])
+        .rectangle(0, 0, 62, 62, 0xffffff)
         .setDepth(58)
         .setInteractive({ useHandCursor: true });
-      rect.on('pointerdown', () => this.chooseColor(color));
+      rect.on('pointerdown', () => this.chooseColor(this.palette()[this.colorButtons.indexOf(rect)]));
       return rect;
     });
 
@@ -647,6 +680,7 @@ export class GameScene extends Phaser.Scene {
       code: this.code,
       seats,
       matchTarget: this.matchTarget,
+      mode: (this.state && this.state.mode) || this.gameMode,
       hands: [],
       deck: [],
       discard: [],
@@ -867,7 +901,7 @@ export class GameScene extends Phaser.Scene {
     const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
       ? this.state.seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot, level: s.level }))
       : this.soloSeats();
-    this.state = createGame(seats, previous);
+    this.state = createGame(seats, previous, previous && previous.mode ? previous.mode : this.gameMode);
     this.mySeat = 0;
     this.selectedIndex = 0;
     this.pickerOpen = false;
@@ -1042,7 +1076,7 @@ export class GameScene extends Phaser.Scene {
       const hand = state.hands[this.mySeat];
       if (this.selectedIndex >= hand.length) this.selectedIndex = Math.max(0, hand.length - 1);
       this.handImages = hand.map((code, index) => {
-        const img = this.add.image(0, 0, cardTextureKey(code)).setDepth(20);
+        const img = this.add.image(0, 0, this.cardFaceKey(code)).setDepth(20);
         img.handIndex = index;
         img.cardCode = code;
         img.setInteractive({ useHandCursor: true });
@@ -1078,7 +1112,7 @@ export class GameScene extends Phaser.Scene {
         .text(0, 0, `${score} pts`, { fontFamily: FONT, fontSize: '10px', fontStyle: '800', color: '#ffd54a' })
         .setOrigin(0.5)
         .setDepth(46);
-      const card = this.add.image(0, 0, 'card-back').setDepth(44);
+      const card = this.add.image(0, 0, this.backFaceKey()).setDepth(44);
       const micIcon = this.add.image(0, 0, 'emoji-mic').setDepth(46).setScale(0.24).setVisible(false);
       this.opponentViews.push({ name, count, score: scoreText, card, micIcon, index, left: isLeft });
     });
@@ -1191,8 +1225,11 @@ export class GameScene extends Phaser.Scene {
       label = `${turnSeat ? turnSeat.name : 'Player'}'s turn`;
       color = '#dbe7f0';
     }
-    if (state && state.status === 'playing' && state.pending && state.pending.count > 0) {
-      label = `${label} · +${state.pending.count}`;
+    if (state && state.status === 'playing' && this.pendingOn(state)) {
+      label = `${label} · ${state.pending.type === 'wildColor' ? 'Draw to ' + state.pending.color : '+' + state.pending.count}`;
+    }
+    if (state && state.mode === 'flip' && state.status === 'playing') {
+      label = `${label} · ${state.side === 'dark' ? 'Dark' : 'Light'}`;
     }
     this.pillBaseLabel = label;
     this.pillBaseColor = color;
@@ -1202,13 +1239,14 @@ export class GameScene extends Phaser.Scene {
     if (playing) {
       const topCode = state.discard[state.discard.length - 1];
       const shownCode = this.playAnim && this.playAnim.from ? this.playAnim.from : topCode;
-      this.discardImage.setTexture(cardTextureKey(shownCode));
+      this.discardImage.setTexture(this.cardFaceKey(shownCode));
+      this.drawImage.setTexture(this.backFaceKey());
       const myDraw = state.drawn && state.drawn.seat === this.mySeat && state.turn === this.mySeat;
-      const myPending = state.pending && state.pending.count > 0 && state.turn === this.mySeat;
+      const myPending = this.pendingOn(state) && state.turn === this.mySeat;
       let caption = `Draw · ${state.deck ? state.deck.length : 0}`;
       let captionColor = '#d7efe2';
       if (myPending) {
-        caption = `Take +${state.pending.count}`;
+        caption = state.pending.type === 'wildColor' ? 'Take' : `Take +${state.pending.count}`;
         captionColor = '#ffb347';
       } else if (myDraw) {
         caption = 'Pass';
@@ -1217,6 +1255,7 @@ export class GameScene extends Phaser.Scene {
       this.drawCaption.setText(caption).setColor(captionColor);
     } else {
       this.drawCaption.setText('Draw').setColor('#d7efe2');
+      this.drawImage.setTexture(this.backFaceKey());
     }
 
     let msg = '';
@@ -1224,8 +1263,18 @@ export class GameScene extends Phaser.Scene {
       msg = this.connectionLabel;
     } else if (state && state.status === 'playing') {
       const mine = state.turn === this.mySeat;
-      if (mine && state.pending && state.pending.count > 0) {
-        const need = state.pending.type === 'draw2' ? 'Draw Two' : 'Wild Draw Four';
+      if (mine && state.pending && state.pending.type === 'wildColor') {
+        msg = `Wild Draw Color — tap the deck and draw until a ${state.pending.color} card turns up.`;
+      } else if (mine && state.pending && state.pending.count > 0) {
+        const need = state.pending.type === 'draw2'
+          ? 'Draw Two'
+          : state.pending.type === 'draw1'
+            ? 'Draw One'
+            : state.pending.type === 'draw5'
+              ? 'Draw Five'
+              : state.pending.type === 'wild2'
+                ? 'Wild Draw Two'
+                : 'Wild Draw Four';
         msg = `Stack a ${need}, or tap the deck to take +${state.pending.count}.`;
       } else if (mine && state.drawn && state.drawn.seat === this.mySeat) {
         msg = 'You may play the card you drew, or tap the deck to pass.';
@@ -1249,13 +1298,14 @@ export class GameScene extends Phaser.Scene {
         const seats = (state.seats || []).filter((s) => !s.left);
         const mine = seats.some((s) => s.id === this.myId);
         const target = matchTargetOf(state);
+        const modeTag = state.mode === 'flip' ? 'UNO Flip — ' : '';
         this.lobbyTitle.setText(`Room ${this.code}`);
         if (this.mode === 'host') {
-          this.lobbyInfo.setText(`${seats.length}/8 players — first to ${target} pts — share the link, then start`);
+          this.lobbyInfo.setText(`${seats.length}/8 players — ${modeTag}first to ${target} pts — share the link, then start`);
         } else if (!mine) {
           this.lobbyInfo.setText(this.connectionLabel || 'Joining room…');
         } else {
-          this.lobbyInfo.setText(`Waiting for host… (${seats.length}/8) — first to ${target} pts`);
+          this.lobbyInfo.setText(`Waiting for host… (${seats.length}/8) — ${modeTag}first to ${target} pts`);
         }
         this.lobbyPlayers.setText(
           seats.map((s, i) => `${i + 1}. ${s.name}${s.id === this.myId ? '  (you)' : ''}`).join('\n')
@@ -1635,6 +1685,8 @@ export class GameScene extends Phaser.Scene {
     const btnSep = btnSize + 14;
     this.colorButtons.forEach((rect, i) => {
       const selected = i === this.colorIndex;
+      const color = this.palette()[i] || COLORS[i];
+      rect.setFillStyle(COLOR_INT[color] ?? 0xffffff);
       rect.setPosition(cx + (i - 1.5) * btnSep, h / 2 + 4);
       rect.setScale((btnSize / btnBase) * (selected ? 1.1 : 1));
       rect.setStrokeStyle(selected ? 4 : 2, 0xffffff, selected ? 1 : 0.45);
@@ -1793,10 +1845,10 @@ export class GameScene extends Phaser.Scene {
 
     this.cancelPlayAnim();
     this.playAnim = { code, from: oldTopCode };
-    if (oldTopCode) this.discardImage.setTexture(cardTextureKey(oldTopCode));
+    if (oldTopCode) this.discardImage.setTexture(this.cardFaceKey(oldTopCode));
 
     const img = this.add
-      .image(from.x, from.y, faceDown ? 'card-back' : cardTextureKey(code))
+      .image(from.x, from.y, faceDown ? this.backFaceKey() : this.cardFaceKey(code))
       .setDepth(48);
     const startScale = Math.max(0.12, from.scale * 0.92);
     img.setScale(startScale);
@@ -1829,7 +1881,7 @@ export class GameScene extends Phaser.Scene {
         img.setRotation(spin * (1 - t) + Math.sin(t * Math.PI) * (faceDown ? 0.4 : 0.07));
         if (!revealed && t > 0.42) {
           revealed = true;
-          img.setTexture(cardTextureKey(code));
+          img.setTexture(this.cardFaceKey(code));
         }
       },
       onComplete: () => {
@@ -1848,7 +1900,7 @@ export class GameScene extends Phaser.Scene {
     this.playAnim = null;
     const state = this.state;
     if (state && Array.isArray(state.discard) && state.discard.length) {
-      this.discardImage.setTexture(cardTextureKey(state.discard[state.discard.length - 1]));
+      this.discardImage.setTexture(this.cardFaceKey(state.discard[state.discard.length - 1]));
     }
     this.sfx.snap();
     const targetScale = this.pileScale;
@@ -1898,7 +1950,7 @@ export class GameScene extends Phaser.Scene {
     const n = Math.max(1, Math.min(count, 6));
     for (let i = 0; i < n; i++) {
       const img = this.add
-        .image(drawPos.x, drawPos.y, 'card-back')
+        .image(drawPos.x, drawPos.y, this.backFaceKey())
         .setDepth(47)
         .setScale(Math.max(0.12, this.pileScale * 0.9));
       img.setRotation(Phaser.Math.DegToRad(Phaser.Math.Between(-20, 20)));
@@ -2493,7 +2545,7 @@ export class GameScene extends Phaser.Scene {
         });
       }
       this.messageText.setText(
-        state.pending && state.pending.count > 0
+        this.pendingOn(state)
           ? 'Answer the Draw stack with a matching Draw card — or tap the deck to take it.'
           : 'That card does not match the color or number.'
       );
@@ -2526,7 +2578,7 @@ export class GameScene extends Phaser.Scene {
   onDraw() {
     if (!this.canAct()) return;
     const state = this.state;
-    if (state.pending && state.pending.count > 0) {
+    if (this.pendingOn(state)) {
       this.sendAction({ type: 'draw' });
       return;
     }
@@ -2539,7 +2591,7 @@ export class GameScene extends Phaser.Scene {
 
   moveSelection(dir) {
     if (this.pickerOpen) {
-      const count = COLORS.length;
+      const count = this.palette().length;
       this.colorIndex = (this.colorIndex + dir + count) % count;
       haptic('tick');
       this.render();
@@ -2563,7 +2615,7 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (this.pickerOpen) {
-      this.chooseColor(COLORS[this.colorIndex]);
+      this.chooseColor(this.palette()[this.colorIndex]);
       return;
     }
     if (!this.canAct()) return;
@@ -2573,7 +2625,7 @@ export class GameScene extends Phaser.Scene {
 
   keySecondary() {
     if (!this.canAct()) return;
-    if (this.state.pending && this.state.pending.count > 0) {
+    if (this.pendingOn(this.state)) {
       this.sendAction({ type: 'draw' });
       return;
     }
@@ -2588,7 +2640,7 @@ export class GameScene extends Phaser.Scene {
 
   keyNumber(n) {
     if (this.pickerOpen) {
-      if (COLORS[n - 1]) this.chooseColor(COLORS[n - 1]);
+      if (this.palette()[n - 1]) this.chooseColor(this.palette()[n - 1]);
       return;
     }
     if (!this.canAct()) return;

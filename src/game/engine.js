@@ -11,7 +11,21 @@
 //   status: 'playing' | 'over', winner, log, updated
 // }
 
-import { COLORS, createDeck, shuffle, canPlayCard, parseCard, describeCard } from './deck.js';
+import { COLORS, colorsFor, createDeck, shuffle, canPlayCard, parseCard, describeCard } from './deck.js';
+
+// Which face of the cards is showing: UNO classic has only one, UNO Flip has a
+// light and a dark side.
+export function sideOf(state) {
+  return state && state.mode === 'flip' && state.side === 'dark' ? 'dark' : 'light';
+}
+
+// A pending draw is either a stack of cards to answer with a matching Draw
+// card, or a Wild Draw Color: draw cards until one of the named colour turns up.
+export function hasPending(state) {
+  return !!(state && state.pending && (state.pending.count > 0 || state.pending.type === 'wildColor'));
+}
+
+const ALL_COLORS_ZERO = () => ({ red: 0, yellow: 0, green: 0, blue: 0, teal: 0, orange: 0, pink: 0, purple: 0 });
 
 // The next seat in play order, skipping anyone who has left the room.
 function stepTurn(state, from) {
@@ -47,8 +61,9 @@ function drawCards(state, seat, count) {
   return drawn;
 }
 
-export function createGame(seats, previous) {
-  const deck = shuffle(createDeck());
+export function createGame(seats, previous, gameMode) {
+  const mode = gameMode === 'flip' || (previous && previous.mode === 'flip') ? 'flip' : 'classic';
+  const deck = shuffle(createDeck(mode));
   const hands = seats.map(() => []);
   for (let i = 0; i < 7; i++) {
     for (let s = 0; s < seats.length; s++) {
@@ -56,7 +71,7 @@ export function createGame(seats, previous) {
     }
   }
   let top = deck.pop();
-  while (parseCard(top).type !== 'number') {
+  while (parseCard(top, 'light').type !== 'number') {
     deck.unshift(top);
     top = deck.pop();
   }
@@ -64,7 +79,7 @@ export function createGame(seats, previous) {
   const matchDone = !!previous && previous.matchWinner !== null && previous.matchWinner !== undefined;
   const carry = sameSeats && !matchDone;
   const round = carry ? (previous.round || 1) + 1 : 1;
-  const zeroTally = () => ({ red: 0, yellow: 0, green: 0, blue: 0 });
+  const zeroTally = ALL_COLORS_ZERO;
   const carriedTally =
     carry && Array.isArray(previous.colorTally) && previous.colorTally.length === seats.length
       ? previous.colorTally.map((t) => Object.assign(zeroTally(), t))
@@ -76,6 +91,8 @@ export function createGame(seats, previous) {
     rev: 1,
     host: '',
     code: '',
+    mode,
+    side: 'light',
     seats: seats.map((s) =>
       s.bot
         ? { id: s.id, name: s.name, bot: true, level: s.level || 'normal', left: !!s.left }
@@ -85,7 +102,7 @@ export function createGame(seats, previous) {
     hands,
     deck,
     discard: [top],
-    color: parseCard(top).color,
+    color: parseCard(top, 'light').color,
     turn: firstTurn,
     dir: 1,
     drawn: null,
@@ -120,11 +137,18 @@ function syncCalled(state) {
 // a matching Draw card can answer it; otherwise the usual color/number match.
 export function isPlayable(state, code) {
   if (!state || !code) return false;
-  if (state.pending && state.pending.count > 0) {
-    return parseCard(code).type === state.pending.type;
+  const side = sideOf(state);
+  const card = parseCard(code, side);
+  if (hasPending(state)) {
+    if (state.pending.type === 'wildColor') return false;
+    return card.type === state.pending.type;
+  }
+  if (card.type === 'wild2' || card.type === 'wildColor') {
+    const hand = (state.hands && state.hands[state.turn]) || [];
+    if (hand.some((c) => parseCard(c, side).color === state.color)) return false;
   }
   const top = state.discard.length ? state.discard[state.discard.length - 1] : null;
-  return canPlayCard(code, top, state.color);
+  return canPlayCard(code, top, state.color, side);
 }
 
 export const MATCH_TARGETS = [100, 200, 300, 500];
@@ -136,12 +160,17 @@ export function matchTargetOf(state) {
   return MATCH_TARGETS.includes(value) ? value : MATCH_TARGET;
 }
 
-export function handPoints(cards) {
+export function handPoints(cards, side = 'light', mode = 'classic') {
   let total = 0;
   for (const code of cards || []) {
-    const card = parseCard(code);
+    const card = parseCard(code, side);
     if (card.type === 'number') total += card.value;
-    else if (card.type === 'wild' || card.type === 'wild4') total += 50;
+    else if (mode !== 'flip') total += card.type === 'wild' || card.type === 'wild4' ? 50 : 20;
+    else if (card.type === 'draw1') total += 10;
+    else if (card.type === 'skipall') total += 30;
+    else if (card.type === 'wild') total += 40;
+    else if (card.type === 'wild2') total += 50;
+    else if (card.type === 'wildColor') total += 60;
     else total += 20;
   }
   return total;
@@ -153,7 +182,9 @@ function scoreRound(state, winner) {
   }
   let points = 0;
   for (let i = 0; i < state.seats.length; i++) {
-    if (i !== winner && !state.seats[i].left) points += handPoints(state.hands[i]);
+    if (i !== winner && !state.seats[i].left) {
+      points += handPoints(state.hands[i], sideOf(state), state.mode || 'classic');
+    }
   }
   state.scores[winner] = (state.scores[winner] || 0) + points;
   state.roundPoints = points;
@@ -167,9 +198,9 @@ function endRound(state, seat, code) {
   state.winner = seat;
   const points = scoreRound(state, seat);
   if (state.matchWinner === seat) {
-    state.log = `${name} played ${describeCard(code)} and won the round for ${points} points — reaching ${matchTargetOf(state)}!`;
+    state.log = `${name} played ${describeCard(code, sideOf(state))} and won the round for ${points} points — reaching ${matchTargetOf(state)}!`;
   } else {
-    state.log = `${name} played ${describeCard(code)} and won the round! +${points} points.`;
+    state.log = `${name} played ${describeCard(code, sideOf(state))} and won the round! +${points} points.`;
   }
   state.updated = Date.now();
   return null;
@@ -185,6 +216,7 @@ export function applyAction(state, seat, action) {
   const hand = state.hands[seat];
   if (!hand) return 'Unknown player.';
   const name = state.seats[seat].name;
+  const side = sideOf(state);
 
   if (action.type === 'uno') {
     if (hand.length !== 1) return 'Call UNO only when you hold one card.';
@@ -202,19 +234,25 @@ export function applyAction(state, seat, action) {
     const index = action.index;
     if (typeof index !== 'number' || index < 0 || index >= hand.length) return 'No such card.';
     const code = hand[index];
-    if (state.pending && state.pending.count > 0) {
-      if (parseCard(code).type !== state.pending.type) {
+    if (hasPending(state)) {
+      if (state.pending.type === 'wildColor' || parseCard(code, side).type !== state.pending.type) {
         return 'Answer the Draw stack with a matching Draw card, or draw the pile.';
       }
-    } else if (!canPlayCard(code, top, state.color)) {
+    } else if (!canPlayCard(code, top, state.color, side)) {
       return 'That card does not match.';
     }
-    const card = parseCard(code);
-    if (card.color === 'wild' && !COLORS.includes(action.color)) return 'Pick a color.';
+    const card = parseCard(code, side);
+    if (card.color === 'wild' && !colorsFor(side).includes(action.color)) return 'Pick a color.';
+    if (
+      (card.type === 'wild2' || card.type === 'wildColor') &&
+      hand.some((c) => parseCard(c, side).color === state.color)
+    ) {
+      return `${card.type === 'wild2' ? 'Wild Draw Two' : 'Wild Draw Color'} only works with no ${state.color} card in hand.`;
+    }
 
     const newColor = card.color === 'wild' ? action.color : card.color;
     if (!Array.isArray(state.colorTally) || state.colorTally.length !== state.seats.length) {
-      state.colorTally = state.seats.map(() => ({ red: 0, yellow: 0, green: 0, blue: 0 }));
+      state.colorTally = state.seats.map(ALL_COLORS_ZERO);
     }
     if (card.color !== 'wild' && state.colorTally[seat]) {
       state.colorTally[seat][card.color] = (state.colorTally[seat][card.color] || 0) + 1;
@@ -254,7 +292,7 @@ export function applyAction(state, seat, action) {
     }
 
     let next = stepTurn(state, state.turn);
-    const notes = [`${name} played ${describeCard(code)}.`];
+    const notes = [`${name} played ${describeCard(code, side)}.`];
     if (forgotUno) notes.push('Caught without calling UNO — draws 2 penalty cards!');
     if (botUno) notes.push(`${name} called UNO!`);
     if (card.type === 'wild' || card.type === 'wild4') {
@@ -263,11 +301,20 @@ export function applyAction(state, seat, action) {
 
     // Draw cards put a stack on the next player instead of resolving at once:
     // they answer with a matching Draw card or draw the whole pile.
-    if (card.type === 'draw2' || card.type === 'wild4') {
-      const add = card.type === 'draw2' ? 2 : 4;
+    const drawAdds = { draw2: 2, draw1: 1, draw5: 5, wild4: 4, wild2: 2 };
+    if (drawAdds[card.type]) {
       const owed = state.pending && state.pending.count > 0 ? state.pending.count : 0;
-      state.pending = { count: owed + add, type: card.type };
+      state.pending = { count: owed + drawAdds[card.type], type: card.type };
       notes.push(`Pending draw is now ${state.pending.count}.`);
+    } else if (card.type === 'wildColor') {
+      state.pending = { count: 0, type: 'wildColor', color: newColor };
+      notes.push(`${newColor[0].toUpperCase()}${newColor.slice(1)} — draw until one turns up!`);
+    } else if (card.type === 'flip') {
+      state.side = state.side === 'dark' ? 'light' : 'dark';
+      state.pending = null;
+      const flipped = parseCard(code, state.side);
+      state.color = flipped.color === 'wild' ? newColor : flipped.color;
+      notes.push(`Everything turns over — ${state.side === 'dark' ? 'Dark' : 'Light'} side in play!`);
     }
 
     if (skip) {
@@ -284,7 +331,25 @@ export function applyAction(state, seat, action) {
   }
 
   if (action.type === 'draw') {
-    if (state.pending && state.pending.count > 0) {
+    if (hasPending(state)) {
+      if (state.pending.type === 'wildColor') {
+        const want = state.pending.color;
+        let taken = 0;
+        for (let i = 0; i < 60; i++) {
+          const card = drawFromDeck(state);
+          if (!card) break;
+          hand.push(card);
+          taken += 1;
+          if (parseCard(card, side).color === want) break;
+        }
+        state.pending = null;
+        state.drawn = null;
+        state.turn = stepTurn(state, state.turn);
+        syncCalled(state);
+        state.log = `${name} drew ${taken} card${taken === 1 ? '' : 's'} — Wild Draw Color.`;
+        state.updated = Date.now();
+        return null;
+      }
       const owed = state.pending.count;
       state.pending = null;
       state.drawn = null;
@@ -304,7 +369,7 @@ export function applyAction(state, seat, action) {
       return null;
     }
     hand.push(code);
-    if (canPlayCard(code, top, state.color)) {
+    if (canPlayCard(code, top, state.color, side)) {
       state.drawn = { seat, code };
       state.log = `${name} drew a playable card.`;
     } else {
@@ -328,7 +393,25 @@ export function applyAction(state, seat, action) {
   // The turn clock ran out: draw a card (or take a pending Draw pile) and
   // hand the turn to the next player.
   if (action.type === 'timeout') {
-    if (state.pending && state.pending.count > 0) {
+    if (hasPending(state)) {
+      if (state.pending.type === 'wildColor') {
+        const want = state.pending.color;
+        let taken = 0;
+        for (let i = 0; i < 60; i++) {
+          const card = drawFromDeck(state);
+          if (!card) break;
+          hand.push(card);
+          taken += 1;
+          if (parseCard(card, side).color === want) break;
+        }
+        state.pending = null;
+        state.drawn = null;
+        state.turn = stepTurn(state, state.turn);
+        syncCalled(state);
+        state.log = `${name} ran out of time and drew ${taken} cards.`;
+        state.updated = Date.now();
+        return null;
+      }
       const owed = state.pending.count;
       state.pending = null;
       state.drawn = null;
@@ -408,10 +491,11 @@ export function applyLeave(state, seat) {
 }
 
 function ownColorCounts(state, seat) {
-  const counts = { red: 0, yellow: 0, green: 0, blue: 0 };
+  const counts = ALL_COLORS_ZERO();
+  const side = sideOf(state);
   for (const code of state.hands[seat] || []) {
-    const card = parseCard(code);
-    if (card.color !== 'wild') counts[card.color] += 1;
+    const card = parseCard(code, side);
+    if (card.color !== 'wild' && counts[card.color] !== undefined) counts[card.color] += 1;
   }
   return counts;
 }
@@ -420,16 +504,17 @@ function ownColorCounts(state, seat) {
 // watches which colours the opponents keep discarding and names the one they
 // are shortest of, breaking ties with its own hand.
 function chooseWildColor(state, seat, level) {
+  const palette = colorsFor(sideOf(state));
   if (level === 'easy') {
-    return COLORS[Math.floor(Math.random() * COLORS.length)];
+    return palette[Math.floor(Math.random() * palette.length)];
   }
   const own = ownColorCounts(state, seat);
   if (level === 'hard') {
     const tally = Array.isArray(state.colorTally) ? state.colorTally : [];
-    let best = COLORS[0];
+    let best = palette[0];
     let bestOpp = Infinity;
     let bestOwn = -1;
-    for (const color of COLORS) {
+    for (const color of palette) {
       let opp = 0;
       for (let i = 0; i < state.seats.length; i++) {
         if (i === seat) continue;
@@ -444,8 +529,8 @@ function chooseWildColor(state, seat, level) {
     }
     return best;
   }
-  let best = COLORS[0];
-  for (const color of COLORS) {
+  let best = palette[0];
+  for (const color of palette) {
     if (own[color] > own[best]) best = color;
   }
   return best;
@@ -454,7 +539,7 @@ function chooseWildColor(state, seat, level) {
 function playActionFor(state, seat, index, level) {
   const code = state.hands[seat][index];
   const action = { type: 'play', index };
-  if (code && code.startsWith('w:')) action.color = chooseWildColor(state, seat, level);
+  if (code && parseCard(code, sideOf(state)).color === 'wild') action.color = chooseWildColor(state, seat, level);
   return action;
 }
 
@@ -476,10 +561,12 @@ export function aiAction(state, seat) {
   if (hand.length === 1 && !(state.called && state.called[seat])) {
     return { type: 'uno' };
   }
-  if (state.pending && state.pending.count > 0) {
+  const side = sideOf(state);
+  if (hasPending(state)) {
+    if (state.pending.type === 'wildColor') return { type: 'draw' };
     const options = [];
     for (let i = 0; i < hand.length; i++) {
-      if (parseCard(hand[i]).type === state.pending.type) options.push(i);
+      if (parseCard(hand[i], side).type === state.pending.type) options.push(i);
     }
     if (options.length === 0) return { type: 'draw' };
     const idx = level === 'easy' ? pickEasy(options) : options[0];
@@ -506,7 +593,7 @@ export function aiAction(state, seat) {
     return playActionFor(state, seat, pickEasy(options), level);
   }
 
-  const parsed = options.map((i) => ({ i, card: parseCard(hand[i]) }));
+  const parsed = options.map((i) => ({ i, card: parseCard(hand[i], side) }));
 
   if (level === 'hard') {
     const oppLow = state.seats.some(
@@ -516,7 +603,7 @@ export function aiAction(state, seat) {
         state.hands[idx].length > 0 &&
         state.hands[idx].length <= 2
     );
-    const wild4 = parsed.find((c) => c.card.type === 'wild4');
+    const wild4 = parsed.find((c) => c.card.type === 'wild4' || c.card.type === 'wild2' || c.card.type === 'wildColor');
     if (oppLow && wild4) return playActionFor(state, seat, wild4.i, level);
     const plain = parsed.filter((c) => c.card.color !== 'wild');
     const pool = plain.length > 0 ? plain : parsed;
@@ -524,9 +611,10 @@ export function aiAction(state, seat) {
     let bestScore = -1;
     for (const c of pool) {
       let score;
-      if (c.card.type === 'draw2') score = oppLow ? 9 : 5;
-      else if (c.card.type === 'skip' || c.card.type === 'reverse') score = oppLow ? 8 : 4;
+      if (c.card.type === 'draw2' || c.card.type === 'draw1' || c.card.type === 'draw5') score = oppLow ? 9 : 5;
+      else if (c.card.type === 'skip' || c.card.type === 'reverse' || c.card.type === 'skipall') score = oppLow ? 8 : 4;
       else if (c.card.color === 'wild') score = 2;
+      else if (c.card.type === 'flip') score = 3;
       else score = 2 + c.card.value / 10;
       if (score > bestScore) {
         bestScore = score;
@@ -540,9 +628,10 @@ export function aiAction(state, seat) {
   let bestScore = -1;
   for (const c of parsed) {
     let score;
-    if (c.card.type === 'draw2') score = 5;
-    else if (c.card.type === 'skip' || c.card.type === 'reverse') score = 4;
+    if (c.card.type === 'draw2' || c.card.type === 'draw1' || c.card.type === 'draw5') score = 5;
+    else if (c.card.type === 'skip' || c.card.type === 'reverse' || c.card.type === 'skipall') score = 4;
     else if (c.card.color === 'wild') score = 3;
+    else if (c.card.type === 'flip') score = 3;
     else score = 2 + c.card.value / 10;
     if (score > bestScore) {
       bestScore = score;

@@ -5,13 +5,17 @@ import { makeButton } from '../ui/button.js';
 import {
   DIFFICULTIES,
   DIFFICULTY_LABELS,
+  GAME_MODES,
+  MODE_LABELS,
   PLAYER_COUNTS,
   PLAYER_LABELS,
   cleanName,
   loadDifficulty,
+  loadGameMode,
   loadName,
   loadPlayers,
   saveDifficulty,
+  saveGameMode,
   saveName,
   savePlayers
 } from '../game/settings.js';
@@ -54,6 +58,7 @@ export class BootScene extends Phaser.Scene {
     this.nameTarget = null;
     this.difficulty = loadDifficulty();
     this.playerCount = loadPlayers();
+    this.gameMode = loadGameMode();
     this.codeWrap = null;
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
 
@@ -185,6 +190,31 @@ export class BootScene extends Phaser.Scene {
       return { value: count, bg, text, hit };
     });
 
+    this.modeCaption = this.add
+      .text(0, 0, 'Mode', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: '700',
+        color: '#8fb7a3'
+      })
+      .setOrigin(0.5)
+      .setDepth(6);
+    this.modeButtons = GAME_MODES.map((gm) => {
+      const bg = this.add.graphics().setDepth(6);
+      const text = this.add
+        .text(0, 0, MODE_LABELS[gm], {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: '800',
+          color: '#fff7e0'
+        })
+        .setOrigin(0.5)
+        .setDepth(7);
+      const hit = this.add.rectangle(0, 0, 112, 44, 0, 0).setDepth(8).setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => this.setGameMode(gm));
+      return { value: gm, bg, text, hit };
+    });
+
     this.hint = this.add
       .text(0, 0, '', {
         fontFamily: FONT,
@@ -225,7 +255,16 @@ export class BootScene extends Phaser.Scene {
     haptic('cardPlay');
     this.removeCodeEntry();
     this.removeNameEntry();
-    this.time.delayedCall(50, () => this.scene.start('Game', data));
+    const payload = Object.assign({ gameMode: this.gameMode }, data);
+    this.time.delayedCall(50, () => this.scene.start('Game', payload));
+  }
+
+  setGameMode(mode) {
+    if (!GAME_MODES.includes(mode) || mode === this.gameMode) return;
+    this.gameMode = mode;
+    saveGameMode(mode);
+    haptic('tick');
+    this.layout(this.scale.gameSize);
   }
 
   setDifficulty(level) {
@@ -494,6 +533,16 @@ export class BootScene extends Phaser.Scene {
         btn.hit.setPosition(x, y);
       });
     };
+
+    this.modeCaption.setVisible(!tight);
+    if (!tight) {
+      this.modeCaption.setPosition(w / 2, cursor + 7);
+      cursor += 7 + 15;
+    }
+    const modeY = cursor + halfH;
+    const modeGap = Math.min(118, (w - 60) / 2);
+    placePills(this.modeButtons, this.gameMode, modeY, modeGap);
+    cursor = modeY + halfH + (tight ? 12 : 18);
 
     const soloY = cursor + 29 * btnScale;
     this.soloButton.setPosition(w / 2, soloY);

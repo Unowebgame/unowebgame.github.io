@@ -13,7 +13,11 @@ const FACE = {
   red: { light: '#ff6a5c', main: '#e0352f', dark: '#a81e1c' },
   yellow: { light: '#ffe07a', main: '#f3bf1f', dark: '#c48a09' },
   green: { light: '#66da8c', main: '#2fa257', dark: '#1a6b39' },
-  blue: { light: '#6ea3ff', main: '#2a66d9', dark: '#173f96' }
+  blue: { light: '#6ea3ff', main: '#2a66d9', dark: '#173f96' },
+  teal: { light: '#63dcd8', main: '#129a9a', dark: '#0a5656' },
+  orange: { light: '#ffb566', main: '#ef8517', dark: '#a3540a' },
+  pink: { light: '#ff87b6', main: '#e04b88', dark: '#992a58' },
+  purple: { light: '#b98af0', main: '#7b3cc7', dark: '#4a1f80' }
 };
 
 const WILD = { light: '#3a4070', main: '#1c2038', dark: '#0c0e1c' };
@@ -150,6 +154,28 @@ function drawSymbol(ctx, card, scale) {
     ctx.moveTo(-32, -32);
     ctx.lineTo(32, 32);
     ctx.stroke();
+  } else if (card.type === 'skipall') {
+    ctx.lineWidth = 20;
+    ctx.strokeStyle = whiteFill(ctx, -52, 52);
+    ctx.beginPath();
+    ctx.arc(0, 0, 50, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-32, -32);
+    ctx.lineTo(32, 32);
+    ctx.stroke();
+    ctx.shadowColor = 'transparent';
+    ctx.font = `900 30px ${GLYPH_FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('ALL', 0, 66);
+  } else if (card.type === 'flip') {
+    ctx.shadowColor = 'transparent';
+    ctx.font = `900 56px ${GLYPH_FONT}`;
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(20,16,12,0.45)';
+    ctx.strokeText('FLIP', 0, 4);
+    ctx.fillStyle = whiteFill(ctx, -30, 34);
+    ctx.fillText('FLIP', 0, 4);
   } else if (card.type === 'reverse') {
     ctx.beginPath();
     ctx.moveTo(-56, -40);
@@ -170,27 +196,29 @@ function drawSymbol(ctx, card, scale) {
     ctx.closePath();
     ctx.fillStyle = whiteFill(ctx, -54, 54);
     ctx.fill();
-  } else if (card.type === 'draw2') {
+  } else if (card.type === 'draw2' || card.type === 'draw1' || card.type === 'draw5') {
+    const label = card.type === 'draw2' ? '+2' : card.type === 'draw1' ? '+1' : '+5';
     ctx.font = `900 92px ${GLYPH_FONT}`;
     ctx.lineWidth = 7;
     ctx.strokeStyle = 'rgba(20,16,12,0.45)';
-    ctx.strokeText('+2', 0, 4);
+    ctx.strokeText(label, 0, 4);
     ctx.shadowColor = 'transparent';
     ctx.fillStyle = whiteFill(ctx, -46, 50);
-    ctx.fillText('+2', 0, 4);
-  } else if (card.type === 'wild' || card.type === 'wild4') {
-    colorWheel(ctx, card.type === 'wild4' ? 50 : 46);
-    if (card.type === 'wild4') {
+    ctx.fillText(label, 0, 4);
+  } else if (card.type === 'wild' || card.type === 'wild4' || card.type === 'wild2' || card.type === 'wildColor') {
+    colorWheel(ctx, card.type === 'wild' ? 46 : 50);
+    const mark = card.type === 'wild4' ? '+4' : card.type === 'wild2' ? '+2' : card.type === 'wildColor' ? '?' : '';
+    if (mark) {
       ctx.shadowColor = 'rgba(0,0,0,0.55)';
       ctx.shadowBlur = 3;
       ctx.shadowOffsetY = 2;
       ctx.font = `900 74px ${GLYPH_FONT}`;
       ctx.lineWidth = 6;
       ctx.strokeStyle = 'rgba(10,10,18,0.65)';
-      ctx.strokeText('+4', 0, 4);
+      ctx.strokeText(mark, 0, 4);
       ctx.shadowColor = 'transparent';
       ctx.fillStyle = whiteFill(ctx, -36, 42);
-      ctx.fillText('+4', 0, 4);
+      ctx.fillText(mark, 0, 4);
     }
   }
   ctx.restore();
@@ -306,15 +334,15 @@ function drawCardFace(ctx, card) {
   }
 }
 
-function addCardTexture(scene, key, code) {
+function addCardTexture(scene, key, code, side = 'light') {
   const canvas = document.createElement('canvas');
   canvas.width = CARD_TEXTURE_W;
   canvas.height = CARD_TEXTURE_H;
-  drawCardFace(canvas.getContext('2d'), parseCard(code));
+  drawCardFace(canvas.getContext('2d'), parseCard(code, side));
   scene.textures.addCanvas(key, canvas);
 }
 
-function addBackTexture(scene) {
+function addBackTexture(scene, key = 'card-back', palette = ['#2b3166', '#1a1f45', '#0d1030', 'rgba(140,160,255,0.10)']) {
   const W = CARD_TEXTURE_W;
   const H = CARD_TEXTURE_H;
   const canvas = document.createElement('canvas');
@@ -331,16 +359,16 @@ function addBackTexture(scene) {
 
   roundedPath(ctx, inset, inset, fw, fh, rad);
   const bg = ctx.createLinearGradient(0, inset, 0, H - inset);
-  bg.addColorStop(0, '#2b3166');
-  bg.addColorStop(0.45, '#1a1f45');
-  bg.addColorStop(1, '#0d1030');
+  bg.addColorStop(0, palette[0]);
+  bg.addColorStop(0.45, palette[1]);
+  bg.addColorStop(1, palette[2]);
   ctx.fillStyle = bg;
   ctx.fill();
 
   ctx.save();
   roundedPath(ctx, inset, inset, fw, fh, rad);
   ctx.clip();
-  ctx.strokeStyle = 'rgba(140,160,255,0.10)';
+  ctx.strokeStyle = palette[3];
   ctx.lineWidth = 1.2 * S;
   const step = 16 * S;
   for (let d = -H; d < W + H; d += step) {
@@ -402,16 +430,25 @@ function addBackTexture(scene) {
   ctx.fillText('UNO', 0, 4 * S);
   ctx.restore();
 
-  scene.textures.addCanvas('card-back', canvas);
+  scene.textures.addCanvas(key, canvas);
 }
 
 export function buildCardTextures(scene) {
   const seen = new Set();
-  for (const code of createDeck()) {
-    const key = cardTextureKey(code);
+  for (const code of createDeck('classic')) {
+    const key = cardTextureKey(code, 'light');
     if (seen.has(key)) continue;
     seen.add(key);
-    addCardTexture(scene, key, code);
+    addCardTexture(scene, key, code, 'light');
   }
-  addBackTexture(scene);
+  for (const side of ['light', 'dark']) {
+    for (const code of createDeck('flip')) {
+      const key = cardTextureKey(code, side);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      addCardTexture(scene, key, code, side);
+    }
+  }
+  addBackTexture(scene, 'card-back');
+  addBackTexture(scene, 'card-back-dark', ['#5b1b4a', '#38102f', '#1e0719', 'rgba(255,150,220,0.12)']);
 }

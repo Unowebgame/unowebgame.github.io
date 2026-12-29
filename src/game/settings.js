@@ -50,6 +50,31 @@ export function savePlayers(count) {
   }
 }
 
+const MODE_KEY = 'uno-mode';
+
+export const GAME_MODES = ['classic', 'flip'];
+
+export const MODE_LABELS = { classic: 'UNO', flip: 'UNO Flip' };
+
+export function loadGameMode() {
+  try {
+    const value = window.localStorage.getItem(MODE_KEY);
+    if (GAME_MODES.includes(value)) return value;
+  } catch (err) {
+    /* ignore */
+  }
+  return 'classic';
+}
+
+export function saveGameMode(mode) {
+  if (!GAME_MODES.includes(mode)) return;
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+  } catch (err) {
+    /* ignore */
+  }
+}
+
 const TARGET_KEY = 'uno-target';
 
 export const TARGET_POINTS = [100, 200, 300, 500];
