@@ -112,6 +112,7 @@ export class GameScene extends Phaser.Scene {
     this.flipTweens = [];
     this.flipBanner = null;
     this.flipBannerTimer = null;
+    this.handDrag = null;
     this.turnDeadline = 0;
     this.turnKey = '';
     this.turnLeft = 0;
@@ -604,12 +605,22 @@ export class GameScene extends Phaser.Scene {
       }
     });
 
+    this.onPointerMove = (pointer) => this.onHandMove(pointer);
+    this.onPointerUp = (pointer) => this.onHandUp(pointer);
+    this.input.on('pointermove', this.onPointerMove);
+    this.input.on('pointerup', this.onPointerUp);
+    this.input.on('pointerupoutside', this.onPointerUp);
+
     this.scale.on('resize', this.onResize, this);
     this.onPopState = () => this.handlePopState();
     window.addEventListener('popstate', this.onPopState);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       window.removeEventListener('popstate', this.onPopState);
+      this.input.off('pointermove', this.onPointerMove);
+      this.input.off('pointerup', this.onPointerUp);
+      this.input.off('pointerupoutside', this.onPointerUp);
+      this.handDrag = null;
       if (this.timerTick) {
         this.timerTick.remove();
         this.timerTick = null;
@@ -1243,7 +1254,7 @@ export class GameScene extends Phaser.Scene {
         img.handIndex = index;
         img.cardCode = code;
         img.setInteractive({ useHandCursor: true });
-        img.on('pointerdown', () => this.onCardTapped(index));
+        img.on('pointerdown', (pointer) => this.onHandDown(index, pointer));
         return img;
       });
     }
@@ -3105,6 +3116,68 @@ export class GameScene extends Phaser.Scene {
   afterStateChange() {
     if (this.mode === 'host') this.publishState();
     this.render();
+  }
+
+  // ---------- hand: tap to play, drag across the cards to pick one ----------
+
+  onHandDown(index, pointer) {
+    if (this.handDrag) return;
+    const state = this.state;
+    if (!state || state.status !== 'playing' || this.mySeat < 0) return;
+    if (this.lobbyVisible || this.pickerOpen || this.scoreVisible || this.chatOpen) return;
+    this.handDrag = {
+      pointerId: pointer ? pointer.id : 0,
+      startX: pointer ? pointer.x : 0,
+      startY: pointer ? pointer.y : 0,
+      moved: false
+    };
+    if (this.selectedIndex !== index) {
+      this.selectedIndex = index;
+      this.relayout();
+    }
+  }
+
+  onHandMove(pointer) {
+    const drag = this.handDrag;
+    if (!drag || !pointer || !pointer.isDown) return;
+    if (drag.pointerId !== pointer.id) return;
+    const dx = pointer.x - drag.startX;
+    const dy = pointer.y - drag.startY;
+    if (!drag.moved && (Math.abs(dx) > 10 || Math.abs(dy) > 18)) drag.moved = true;
+    if (!drag.moved) return;
+    const m = this.handMetrics;
+    if (pointer.y < m.handY - m.handH * 1.5 || pointer.y > m.handY + m.handH * 0.9) return;
+    const n = this.handImages.length;
+    if (n === 0) return;
+    let best = this.selectedIndex;
+    let bestD = Infinity;
+    for (let i = 0; i < n; i++) {
+      const img = this.handImages[i];
+      const d = Math.abs(img.x - pointer.x);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best !== this.selectedIndex) {
+      this.selectedIndex = best;
+      haptic('tick');
+      this.relayout();
+    }
+  }
+
+  onHandUp(pointer) {
+    const drag = this.handDrag;
+    if (!drag) return;
+    if (pointer && drag.pointerId !== pointer.id) return;
+    this.handDrag = null;
+    if (!drag.moved) {
+      // A plain tap plays the card under the finger.
+      this.onCardTapped(this.selectedIndex);
+      return;
+    }
+    // A drag only picks the card; it stays raised where the hand stopped.
+    this.relayout();
   }
 
   onCardTapped(index) {

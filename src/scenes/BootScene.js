@@ -511,7 +511,8 @@ export class BootScene extends Phaser.Scene {
         : Math.min(minSide * 0.26, h * 0.2);
       const cardH = Math.max(42, Phaser.Math.Clamp(baseCard, 64, 190) * k);
       const scale = cardH / CARD_TEXTURE_H;
-      const fanY = cardH * 0.5;
+      // Extra headroom above the fan so the tilted corner cards never clip.
+      const fanY = cardH * 0.62;
       const spread = cardH * 0.34;
       this.fan.forEach((img, i) => {
         img.setScale(scale);
@@ -631,7 +632,7 @@ export class BootScene extends Phaser.Scene {
     }
     const placed = this._placed;
     this._placed = null;
-    const dy = total < h - 16 ? (h - total) / 2 : 6;
+    const dy = total < h - 16 ? (h - total) / 2 : 8;
     for (const p of placed) p.obj.setPosition(p.x, p.y + dy);
   }
 }
