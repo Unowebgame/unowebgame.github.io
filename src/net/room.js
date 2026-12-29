@@ -43,6 +43,7 @@ export class Room {
     this.helloHandlers = [];
     this.reactionHandlers = [];
     this.rtcHandlers = [];
+    this.leaveHandlers = [];
     this.statusHandlers = [];
     this.client.onMessage((topic, payload) => this.handle(topic, payload));
     this.client.onStatus((status) => {
@@ -78,6 +79,10 @@ export class Room {
     this.rtcHandlers.push(fn);
   }
 
+  onLeave(fn) {
+    this.leaveHandlers.push(fn);
+  }
+
   sendRtc(payload) {
     this.client.publish(`${this.base}/rtc`, JSON.stringify({ from: this.client.clientId, ...payload }));
   }
@@ -108,6 +113,10 @@ export class Room {
     this.client.publish(`${this.base}/react`, JSON.stringify({ from: this.client.clientId, reaction }));
   }
 
+  sendLeave() {
+    this.client.publish(`${this.base}/leave`, JSON.stringify({ from: this.client.clientId }));
+  }
+
   close(clear) {
     if (clear) this.clearState();
     this.client.close();
@@ -134,6 +143,8 @@ export class Room {
       this.reactionHandlers.forEach((fn) => fn(data.from, data.reaction));
     } else if (kind === 'rtc' && data.from && data.from !== this.client.clientId) {
       this.rtcHandlers.forEach((fn) => fn(data.from, data));
+    } else if (kind === 'leave' && data.from && data.from !== this.client.clientId) {
+      this.leaveHandlers.forEach((fn) => fn(data.from));
     }
   }
 }

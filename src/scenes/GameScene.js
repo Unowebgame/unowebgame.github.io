@@ -1,5 +1,5 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
-import { createGame, applyAction, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
+import { createGame, applyAction, applyLeave, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
 import {
   cleanName,
   loadDifficulty,
@@ -110,6 +110,7 @@ export class GameScene extends Phaser.Scene {
     this.lastReactionAt = 0;
     this.voiceMuted = loadVoiceMuted();
     this.voice = null;
+    this.voiceSeatsKey = '';
 
     this.pushGameHistory();
     this.buildScene();
@@ -542,6 +543,9 @@ export class GameScene extends Phaser.Scene {
     this.room = new Room(this.code);
     this.myId = this.room.id;
     this.room.onReact((from, payload) => this.onRemoteReaction(from, payload));
+    this.room.onLeave((from) => this.onRemoteLeave(from));
+    this.room.onHello((from, name) => this.onGuestHello(from, name));
+    this.room.onAction((from, action) => this.onGuestAction(from, action));
     this.voice = new VoiceChat(this.room, this.myId, {
       muted: this.voiceMuted,
       onChange: () => this.onVoiceChange()
@@ -571,8 +575,6 @@ export class GameScene extends Phaser.Scene {
 
     if (this.mode === 'host') {
       this.mySeat = 0;
-      this.room.onHello((from, name) => this.onGuestHello(from, name));
-      this.room.onAction((from, action) => this.onGuestAction(from, action));
       this.openLobby();
       this.room.connect().catch(() => {
         this.connectionLabel = 'Still connecting — check the internet.';
@@ -607,8 +609,9 @@ export class GameScene extends Phaser.Scene {
 
   openLobby() {
     const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
-      ? this.state.seats.map((s) => ({ id: s.id, name: s.name }))
+      ? this.state.seats.filter((s) => !s.left).map((s) => ({ id: s.id, name: s.name }))
       : [{ id: this.myId, name: cleanName(this.myNameRaw, 'Host') }];
+    if (!seats.length) seats.push({ id: this.myId, name: cleanName(this.myNameRaw, 'Host') });
     this.state = {
       status: 'lobby',
       host: this.myId,
@@ -640,7 +643,33 @@ export class GameScene extends Phaser.Scene {
   onGuestHello(from, name) {
     if (this.mode !== 'host' || !this.state) return;
     const seats = this.state.seats || [];
-    if (seats.some((s) => s.id === from)) {
+    const existing = seats.findIndex((s) => s.id === from);
+    if (existing >= 0) {
+      const seat = seats[existing];
+      if (seat.left && this.state.status === 'playing') {
+        // A player who left earlier came back: seat them again with a fresh hand.
+        seat.left = false;
+        const hand = Array.isArray(this.state.hands) ? this.state.hands[existing] : null;
+        if (hand && hand.length === 0 && Array.isArray(this.state.deck)) {
+          for (let i = 0; i < 7; i++) {
+            const card = this.state.deck.pop();
+            if (card) hand.push(card);
+          }
+        }
+        if (this.state.leftEnd && this.state.status === 'over') {
+          this.state.status = 'playing';
+          this.state.winner = null;
+          this.state.matchWinner = null;
+          this.state.leftEnd = false;
+          if (!this.state.seats[this.state.turn] || this.state.seats[this.state.turn].left) {
+            this.state.turn = existing;
+          }
+        }
+        this.state.updated = Date.now();
+        this.publishState();
+        this.render();
+        return;
+      }
       this.publishState();
       return;
     }
@@ -663,7 +692,7 @@ export class GameScene extends Phaser.Scene {
     if (this.mode !== 'host' || !this.state || this.state.status !== 'playing') return;
     const seats = this.state.seats || [];
     const seat = seats.findIndex((s) => s.id === from);
-    if (seat < 0) return;
+    if (seat < 0 || seats[seat].left) return;
     applyAction(this.state, seat, action);
     this.publishState();
     this.render();
@@ -698,12 +727,73 @@ export class GameScene extends Phaser.Scene {
     this.render();
   }
 
+  onRemoteLeave(from) {
+    if (this.mode === 'solo' || !this.state) return;
+    const seats = this.state.seats || [];
+    const seat = seats.findIndex((s) => s.id === from);
+    if (seat < 0) return;
+
+    if (this.mode === 'host') {
+      if (this.state.status === 'lobby') {
+        seats.splice(seat, 1);
+        if (seat < this.mySeat) this.mySeat -= 1;
+        this.state.updated = Date.now();
+        this.publishState();
+        this.render();
+        return;
+      }
+      applyLeave(this.state, seat);
+      this.publishState();
+      this.render();
+      return;
+    }
+
+    // Guest: the host is the authority unless the host is the one who left.
+    if (from !== this.state.host) {
+      if (!seats[seat].left) {
+        applyLeave(this.state, seat);
+        this.render();
+      }
+      return;
+    }
+
+    // The host walked out: the remaining player with the lowest id takes the
+    // room over so play can go on.
+    const nextHost = seats
+      .map((s, i) => ({ id: s.id, i, left: !!s.left }))
+      .filter((s) => !s.left && s.i !== seat)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+    if (!nextHost) return;
+
+    if (nextHost.id === this.myId) {
+      this.mode = 'host';
+      applyLeave(this.state, seat);
+      this.state.host = this.myId;
+      this.state.code = this.code;
+      this.publishState();
+      this.render();
+      return;
+    }
+
+    applyLeave(this.state, seat);
+    this.state.log = 'The host left — a new host is taking over.';
+    this.render();
+  }
+
   hostStartGame() {
     if (this.mode !== 'host' || !this.state) return;
     const seats = this.state.seats || [];
-    if (seats.length < 2) return;
+    const active = seats.filter((s) => !s.left);
+    if (active.length < 2) {
+      this.openLobby();
+      return;
+    }
     const previous = this.state;
-    this.state = createGame(seats.map((s) => ({ id: s.id, name: s.name })), previous);
+    // Players who left keep their seat (and score) in place but are skipped.
+    this.state = createGame(
+      seats.map((s) => ({ id: s.id, name: s.name, left: !!s.left })),
+      previous
+    );
     this.mySeat = this.state.seats.findIndex((s) => s.id === this.myId);
     this.selectedIndex = 0;
     this.pickerOpen = false;
@@ -755,7 +845,10 @@ export class GameScene extends Phaser.Scene {
   leaveToMenu() {
     const room = this.room;
     this.room = null;
-    if (room) room.close(this.mode === 'host');
+    if (room) {
+      if (this.mode !== 'solo') room.sendLeave();
+      room.close(this.mode === 'host');
+    }
     try {
       window.history.replaceState(null, '', window.location.pathname);
     } catch (err) {
@@ -864,6 +957,7 @@ export class GameScene extends Phaser.Scene {
     this.applyOverlays();
     this.updateHud();
     this.relayout();
+    this.syncVoicePeers();
     this.updateVoiceIndicators();
     this.updateUnoPulse();
     this.updateAnimations();
@@ -917,14 +1011,25 @@ export class GameScene extends Phaser.Scene {
 
     state.seats.forEach((seat, index) => {
       if (index === this.mySeat) return;
+      const isLeft = !!seat.left;
       const cards = (state.hands[index] || []).length;
       const score = Array.isArray(state.scores) && state.scores[index] ? state.scores[index] : 0;
       const name = this.add
-        .text(0, 0, seat.name, { fontFamily: FONT, fontSize: '11px', fontStyle: '700', color: '#dff0e6' })
+        .text(0, 0, isLeft ? `${seat.name} (left)` : seat.name, {
+          fontFamily: FONT,
+          fontSize: '11px',
+          fontStyle: '700',
+          color: '#dff0e6'
+        })
         .setOrigin(0.5)
         .setDepth(45);
       const count = this.add
-        .text(0, 0, `${cards} cards`, { fontFamily: FONT, fontSize: '10px', fontStyle: '700', color: '#dff0e6' })
+        .text(0, 0, isLeft ? 'left' : `${cards} cards`, {
+          fontFamily: FONT,
+          fontSize: '10px',
+          fontStyle: '700',
+          color: '#dff0e6'
+        })
         .setOrigin(0.5)
         .setDepth(46);
       const scoreText = this.add
@@ -933,7 +1038,7 @@ export class GameScene extends Phaser.Scene {
         .setDepth(46);
       const card = this.add.image(0, 0, 'card-back').setDepth(44);
       const micIcon = this.add.image(0, 0, 'emoji-mic').setDepth(46).setScale(0.24).setVisible(false);
-      this.opponentViews.push({ name, count, score: scoreText, card, micIcon, index });
+      this.opponentViews.push({ name, count, score: scoreText, card, micIcon, index, left: isLeft });
     });
   }
 
@@ -961,7 +1066,10 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.endItems.forEach((item) => item.setVisible(this.endVisible));
-    this.playAgainButton.setVisible(this.endVisible && (this.mode === 'solo' || this.mode === 'host'));
+    const endActive = state && Array.isArray(state.seats) ? state.seats.filter((s) => !s.left).length : 0;
+    this.playAgainButton.setVisible(
+      this.endVisible && (this.mode === 'solo' || (this.mode === 'host' && endActive >= 2))
+    );
     this.lobbyButton.setVisible(this.endVisible && this.mode === 'host');
     this.leaveButton.setVisible(this.lobbyVisible);
     this.endHomeButton.setVisible(this.endVisible);
@@ -1091,7 +1199,7 @@ export class GameScene extends Phaser.Scene {
         }
         this.lobbyPlayers.setText('');
       } else if (state.status === 'lobby') {
-        const seats = state.seats || [];
+        const seats = (state.seats || []).filter((s) => !s.left);
         const mine = seats.some((s) => s.id === this.myId);
         this.lobbyTitle.setText(`Room ${this.code}`);
         if (this.mode === 'host') {
@@ -1116,9 +1224,24 @@ export class GameScene extends Phaser.Scene {
       const winnerSeat = state.seats[state.winner];
       const matchOver = state.matchWinner !== null && state.matchWinner !== undefined;
       const scores = state.scores || [];
-      const scoreLine = state.seats.map((s, i) => `${s.name} ${scores[i] || 0}`).join(' · ');
+      const scoreLine = state.seats
+        .map((s, i) => (s.left ? null : `${s.name} ${scores[i] || 0}`))
+        .filter(Boolean)
+        .join(' · ');
       const pts = state.roundPoints || 0;
-      if (matchOver) {
+      const leftSeats = state.seats.filter((s) => s.left);
+      const activeSeats = state.seats.filter((s) => !s.left);
+      if (state.leftEnd) {
+        this.endTitle
+          .setText(won ? 'You win!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins!`)
+          .setColor(won ? '#ffd54a' : '#ff9b8a');
+        this.endSub.setText(
+          leftSeats.length === 1
+            ? `${leftSeats[0].name} left the game.`
+            : `${leftSeats.map((s) => s.name).join(', ')} left the game.`
+        );
+        this.playAgainButton.setLabel('New match');
+      } else if (matchOver) {
         const matchSeat = state.seats[state.matchWinner];
         const iWonMatch = state.matchWinner === this.mySeat;
         this.endTitle
@@ -1133,7 +1256,13 @@ export class GameScene extends Phaser.Scene {
         this.endSub.setText(`+${pts} points — ${scoreLine}`);
         this.playAgainButton.setLabel('Next round');
       }
-      if (this.mode === 'guest') {
+      if (state.leftEnd && activeSeats.length < 2) {
+        if (this.mode === 'guest') {
+          this.endHint.setText(state.log || 'Waiting for the host…');
+        } else {
+          this.endHint.setText('Everyone else left — go back to the lobby to invite new players.');
+        }
+      } else if (this.mode === 'guest') {
         this.endHint.setText(
           matchOver ? 'Waiting for the host to start a new match…' : 'Waiting for the host to start the next round…'
         );
@@ -1316,21 +1445,27 @@ export class GameScene extends Phaser.Scene {
         const rowOffset = ((cols - inRow) * (chipW + chipGap)) / 2;
         const x = startX + rowOffset + c * (chipW + chipGap);
         const y = gridTop + r * (chipH + chipGap);
-        const active = this.state && this.state.status === 'playing' && this.state.turn === view.index;
+        const isLeft = !!view.left;
+        const active = !isLeft && this.state && this.state.status === 'playing' && this.state.turn === view.index;
         this.chipRects.push({ x, y, w: chipW, h: chipH, index: view.index, active });
 
-        this.chipsGfx.fillStyle(active ? 0x1f5138 : 0x0b1f18, active ? 0.95 : 0.72);
+        this.chipsGfx.fillStyle(active ? 0x1f5138 : 0x0b1f18, isLeft ? 0.4 : active ? 0.95 : 0.72);
         this.chipsGfx.fillRoundedRect(x, y, chipW, chipH, 12);
-        this.chipsGfx.lineStyle(active ? 2.5 : 1.2, active ? 0xf2c11b : 0xffffff, active ? 0.95 : 0.16);
+        this.chipsGfx.lineStyle(active ? 2.5 : 1.2, active ? 0xf2c11b : 0xffffff, isLeft ? 0.08 : active ? 0.95 : 0.16);
         this.chipsGfx.strokeRoundedRect(x, y, chipW, chipH, 12);
 
         const miniH = Math.min(chipH - 22, 30);
         view.card.setPosition(x + 18, y + chipH / 2).setScale(miniH / CARD_TEXTURE_H);
+        view.card.setAlpha(isLeft ? 0.3 : 1);
         const textX = x + 32 + (chipW - 38) / 2;
         view.name.setPosition(textX, y + chipH / 2 - 14);
         view.count.setPosition(textX, y + chipH / 2);
         view.score.setPosition(textX, y + chipH / 2 + 13);
         view.micIcon.setPosition(x + chipW - 14, y + 14);
+        const textAlpha = isLeft ? 0.55 : 1;
+        view.name.setAlpha(textAlpha);
+        view.count.setAlpha(textAlpha);
+        view.score.setAlpha(textAlpha);
       });
     }
     const gridBottom = opps.length > 0 ? gridTop + rows * chipH + (rows - 1) * chipGap : pillY + 12;
@@ -2018,12 +2153,22 @@ export class GameScene extends Phaser.Scene {
     this.updateVoiceIndicators();
   }
 
+  syncVoicePeers() {
+    if (!this.voice) return;
+    const seats = this.state && Array.isArray(this.state.seats) ? this.state.seats : [];
+    const ids = seats.filter((s) => !s.left && s.id !== this.myId).map((s) => s.id);
+    const key = ids.slice().sort().join(',');
+    if (key === this.voiceSeatsKey) return;
+    this.voiceSeatsKey = key;
+    this.voice.syncPeers(ids);
+  }
+
   updateVoiceIndicators() {
     const seats = this.state && Array.isArray(this.state.seats) ? this.state.seats : [];
     const voice = this.voice;
     this.opponentViews.forEach((view) => {
       const seat = seats[view.index];
-      const live = !!(voice && seat && voice.hasPeer(seat.id));
+      const live = !!(voice && seat && !seat.left && voice.hasPeer(seat.id));
       if (view.micIcon) view.micIcon.setVisible(live);
     });
   }

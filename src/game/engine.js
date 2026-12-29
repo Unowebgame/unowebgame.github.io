@@ -13,9 +13,15 @@
 
 import { COLORS, createDeck, shuffle, canPlayCard, parseCard, describeCard } from './deck.js';
 
+// The next seat in play order, skipping anyone who has left the room.
 function stepTurn(state, from) {
   const n = state.seats.length;
-  return (from + state.dir + n * 4) % n;
+  let idx = from;
+  for (let pass = 0; pass < n; pass++) {
+    idx = (idx + state.dir + n * 4) % n;
+    if (!state.seats[idx].left) return idx;
+  }
+  return from;
 }
 
 function drawFromDeck(state) {
@@ -45,7 +51,9 @@ export function createGame(seats, previous) {
   const deck = shuffle(createDeck());
   const hands = seats.map(() => []);
   for (let i = 0; i < 7; i++) {
-    for (let s = 0; s < seats.length; s++) hands[s].push(deck.pop());
+    for (let s = 0; s < seats.length; s++) {
+      if (!seats[s].left) hands[s].push(deck.pop());
+    }
   }
   let top = deck.pop();
   while (parseCard(top).type !== 'number') {
@@ -61,21 +69,23 @@ export function createGame(seats, previous) {
     carry && Array.isArray(previous.colorTally) && previous.colorTally.length === seats.length
       ? previous.colorTally.map((t) => Object.assign(zeroTally(), t))
       : seats.map(zeroTally);
+  let firstTurn = seats.findIndex((s) => !s.left);
+  if (firstTurn < 0) firstTurn = 0;
   return {
     rev: 1,
     host: '',
     code: '',
     seats: seats.map((s) =>
       s.bot
-        ? { id: s.id, name: s.name, bot: true, level: s.level || 'normal' }
-        : { id: s.id, name: s.name, bot: false }
+        ? { id: s.id, name: s.name, bot: true, level: s.level || 'normal', left: !!s.left }
+        : { id: s.id, name: s.name, bot: false, left: !!s.left }
     ),
     colorTally: carriedTally,
     hands,
     deck,
     discard: [top],
     color: parseCard(top).color,
-    turn: 0,
+    turn: firstTurn,
     dir: 1,
     drawn: null,
     called: seats.map(() => false),
@@ -134,7 +144,7 @@ function scoreRound(state, winner) {
   }
   let points = 0;
   for (let i = 0; i < state.seats.length; i++) {
-    if (i !== winner) points += handPoints(state.hands[i]);
+    if (i !== winner && !state.seats[i].left) points += handPoints(state.hands[i]);
   }
   state.scores[winner] = (state.scores[winner] || 0) + points;
   state.roundPoints = points;
@@ -228,8 +238,9 @@ export function applyAction(state, seat, action) {
 
     let skip = false;
     if (card.type === 'skip') skip = true;
+    const activeCount = state.seats.filter((s) => !s.left).length;
     if (card.type === 'reverse') {
-      if (n === 2) skip = true;
+      if (activeCount <= 2) skip = true;
       else state.dir *= -1;
     }
 
@@ -255,7 +266,7 @@ export function applyAction(state, seat, action) {
       notes.push(victim === 'You' ? 'You are skipped.' : `${victim} is skipped.`);
       next = stepTurn(state, next);
     }
-    if (card.type === 'reverse' && n > 2) notes.push('Direction reversed.');
+    if (card.type === 'reverse' && activeCount > 2) notes.push('Direction reversed.');
     state.turn = next;
     syncCalled(state);
     state.log = notes.join(' ');
@@ -340,6 +351,51 @@ export function applyAction(state, seat, action) {
   }
 
   return 'Unknown action.';
+}
+
+// A player left the room. Their hand leaves the table; if that leaves fewer
+// than two players the remaining one wins, otherwise play carries on without
+// them and their turns are skipped.
+export function applyLeave(state, seat) {
+  if (!state || !state.seats || !state.seats[seat]) return;
+  const leaver = state.seats[seat];
+  if (leaver.left) return;
+  leaver.left = true;
+  if (Array.isArray(state.hands) && state.hands[seat]) state.hands[seat] = [];
+  if (state.status === 'lobby') {
+    state.updated = Date.now();
+    return;
+  }
+  let activeCount = 0;
+  let soleActive = -1;
+  for (let i = 0; i < state.seats.length; i++) {
+    if (!state.seats[i].left) {
+      activeCount += 1;
+      soleActive = i;
+    }
+  }
+  if (state.status === 'playing') {
+    if (state.turn === seat || (state.seats[state.turn] && state.seats[state.turn].left)) {
+      state.drawn = null;
+      state.pending = null;
+      state.turn = stepTurn(state, seat);
+    }
+    if (activeCount <= 1) {
+      state.status = 'over';
+      state.winner = soleActive >= 0 ? soleActive : null;
+      state.matchWinner = soleActive >= 0 ? soleActive : null;
+      state.roundPoints = 0;
+      state.leftEnd = true;
+      state.log =
+        soleActive >= 0 ? `${leaver.name} left — ${state.seats[soleActive].name} wins!` : `${leaver.name} left the game.`;
+    } else {
+      state.log = `${leaver.name} left the game.`;
+    }
+  } else if (state.status === 'over') {
+    state.log = `${leaver.name} left the game.`;
+  }
+  syncCalled(state);
+  state.updated = Date.now();
 }
 
 function ownColorCounts(state, seat) {
