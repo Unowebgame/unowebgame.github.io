@@ -22,6 +22,13 @@ import {
 
 const FONT = '-apple-system, system-ui, sans-serif';
 
+function shadeHex(color, factor) {
+  const r = Math.min(255, Math.max(0, Math.round(((color >> 16) & 255) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((color >> 8) & 255) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((color & 255) * factor)));
+  return (r << 16) | (g << 8) | b;
+}
+
 // The room code can arrive as ?room=CODE (the shared link) or #room=CODE.
 function readRoomFromUrl() {
   try {
@@ -484,103 +491,147 @@ export class BootScene extends Phaser.Scene {
     this.bg.fillStyle(0x0a2e21, 0.35);
     this.bg.fillEllipse(w / 2, h * 0.42, minSide * 0.8, minSide * 0.8);
 
-    const cardH = Phaser.Math.Clamp(
-      tight ? Math.min(minSide * 0.2, h * 0.17) : Math.min(minSide * 0.26, h * 0.2),
-      64,
-      190
-    );
-    const scale = cardH / CARD_TEXTURE_H;
-    const fanY = tight ? 22 : Math.min(h * 0.28, h * 0.5 - cardH * 0.4);
-    const spread = cardH * 0.34;
-    this.fan.forEach((img, i) => {
-      img.setPosition(w / 2 + (i - 2) * spread, fanY + Math.abs(i - 2) * cardH * 0.04);
-      img.setScale(scale);
-    });
+    // Lay the menu out from y = 0, then shrink it when the screen is too short
+    // and centre whatever height it needs in the window.
+    const build = (k) => {
+      const placed = [];
+      const place = (obj, x, y) => {
+        obj.setPosition(x, y);
+        placed.push({ obj, x, y });
+      };
+      const placeButton = (btn, x, y) => {
+        btn.setPosition(x, y);
+        placed.push({ obj: btn.bg, x, y });
+        placed.push({ obj: btn.text, x, y: btn.text.y });
+        placed.push({ obj: btn.hit, x, y });
+      };
 
-    const titleSize = Phaser.Math.Clamp(minSide * (tight ? 0.1 : 0.12), tight ? 38 : 44, 88);
-    this.title.setFontSize(titleSize);
-    this.title.setPosition(w / 2, fanY + cardH * 0.84);
-
-    this.subtitle.setVisible(!tight);
-    let cursor = this.title.y + titleSize * 0.5 + (tight ? 26 : 34);
-    if (!tight) {
-      const subY = cursor + 16;
-      this.subtitle.setFontSize(Phaser.Math.Clamp(minSide * 0.04, 12, 15));
-      this.subtitle.setPosition(w / 2, subY);
-      cursor = subY + this.subtitle.height / 2 + 34;
-    }
-
-    const btnScale = tight ? 0.78 : 1;
-    const scaleButton = (btn, s) => {
-      btn.bg.setScale(s);
-      btn.text.setScale(s);
-      btn.hit.setScale(s);
-    };
-
-    const halfH = tight ? 18 : 20;
-    const placePills = (buttons, active, y, gap) => {
-      buttons.forEach((btn, i) => {
-        const x = w / 2 + (i - (buttons.length - 1) / 2) * gap;
-        const selected = btn.value === active;
-        btn.bg.clear();
-        btn.bg.setPosition(x, y);
-        btn.bg.fillStyle(selected ? 0xf2c11b : 0x0b1f18, selected ? 1 : 0.92);
-        btn.bg.fillRoundedRect(-43, -halfH, 86, halfH * 2, halfH);
-        btn.bg.lineStyle(selected ? 2 : 1.5, 0xffffff, selected ? 0.85 : 0.32);
-        btn.bg.strokeRoundedRect(-43, -halfH, 86, halfH * 2, halfH);
-        btn.text.setColor(selected ? '#14161c' : '#fff7e0');
-        btn.text.setPosition(x, y);
-        btn.hit.setPosition(x, y);
+      const baseCard = tight
+        ? Math.min(minSide * 0.2, h * 0.17)
+        : Math.min(minSide * 0.26, h * 0.2);
+      const cardH = Math.max(42, Phaser.Math.Clamp(baseCard, 64, 190) * k);
+      const scale = cardH / CARD_TEXTURE_H;
+      const fanY = cardH * 0.5;
+      const spread = cardH * 0.34;
+      this.fan.forEach((img, i) => {
+        img.setScale(scale);
+        place(img, w / 2 + (i - 2) * spread, fanY + Math.abs(i - 2) * cardH * 0.04);
       });
+
+      const baseTitle = Phaser.Math.Clamp(minSide * (tight ? 0.1 : 0.12), tight ? 38 : 44, 88);
+      const titleSize = Math.max(28, baseTitle * k);
+      this.title.setFontSize(titleSize);
+      const titleY = fanY + cardH * 0.84;
+      place(this.title, w / 2, titleY);
+
+      this.subtitle.setVisible(!tight);
+      let cursor = titleY + titleSize * 0.5 + (tight ? 24 : 32) * k;
+      if (!tight) {
+        this.subtitle.setFontSize(Math.max(10, Phaser.Math.Clamp(minSide * 0.04, 12, 15) * k));
+        const subY = cursor + 14 * k;
+        place(this.subtitle, w / 2, subY);
+        cursor = subY + this.subtitle.height / 2 + 32 * k;
+      }
+
+      const btnScale = (tight ? 0.78 : 1) * k;
+      const scaleButton = (btn, s) => {
+        btn.bg.setScale(s);
+        btn.text.setScale(s);
+        btn.hit.setScale(s);
+      };
+
+      const halfH = (tight ? 18 : 20) * k;
+      const placePills = (buttons, active, y, gap) => {
+        buttons.forEach((btn, i) => {
+          const x = w / 2 + (i - (buttons.length - 1) / 2) * gap;
+          const selected = btn.value === active;
+          btn.bg.clear();
+          btn.bg.fillStyle(0x000000, 0.25);
+          btn.bg.fillRoundedRect(-43, -halfH + 3, 86, halfH * 2, halfH);
+          btn.bg.fillStyle(selected ? shadeHex(0xf2c11b, 0.55) : 0x061310, selected ? 1 : 0.92);
+          btn.bg.fillRoundedRect(-43, -halfH + 2, 86, halfH * 2, halfH);
+          btn.bg.fillStyle(selected ? 0xf2c11b : 0x0b1f18, selected ? 1 : 0.92);
+          btn.bg.fillRoundedRect(-43, -halfH, 86, halfH * 2 - 2, halfH);
+          btn.bg.fillStyle(0xffffff, selected ? 0.3 : 0.1);
+          btn.bg.fillRoundedRect(-39, -halfH + 2, 78, halfH * 0.8, halfH * 0.5);
+          btn.bg.lineStyle(selected ? 2 : 1.5, 0xffffff, selected ? 0.85 : 0.32);
+          btn.bg.strokeRoundedRect(-43, -halfH, 86, halfH * 2 - 2, halfH);
+          btn.text.setFontSize(Math.max(10, 15 * k));
+          btn.text.setColor(selected ? '#14161c' : '#fff7e0');
+          const textY = y - halfH * 0.12;
+          btn.bg.setPosition(x, y);
+          btn.text.setPosition(x, textY);
+          btn.hit.setPosition(x, y);
+          placed.push({ obj: btn.bg, x, y });
+          placed.push({ obj: btn.text, x, y: textY });
+          placed.push({ obj: btn.hit, x, y });
+        });
+      };
+
+      this.modeCaption.setVisible(!tight);
+      if (!tight) {
+        this.modeCaption.setFontSize(Math.max(9, 12 * k));
+        place(this.modeCaption, w / 2, cursor + 7 * k);
+        cursor += 15 * k;
+      }
+      const modeY = cursor + halfH;
+      const modeGap = Math.min(118, (w - 60) / 2);
+      placePills(this.modeButtons, this.gameMode, modeY, modeGap);
+      cursor = modeY + halfH + (tight ? 12 : 18) * k;
+
+      const soloY = cursor + 29 * btnScale;
+      scaleButton(this.soloButton, btnScale);
+      placeButton(this.soloButton, w / 2, soloY);
+      cursor = soloY + 29 * btnScale + (tight ? 14 : 24) * k;
+
+      this.diffCaption.setVisible(!tight);
+      if (!tight) {
+        this.diffCaption.setFontSize(Math.max(9, 12 * k));
+        place(this.diffCaption, w / 2, cursor + 7 * k);
+        cursor += 15 * k;
+      }
+      const diffY = cursor + halfH;
+      const diffGap = Math.min(98, (w - 32) / 3);
+      placePills(this.diffButtons, this.difficulty, diffY, diffGap);
+      cursor = diffY + halfH + 10 * k;
+
+      this.playersCaption.setVisible(!tight);
+      if (!tight) {
+        this.playersCaption.setFontSize(Math.max(9, 12 * k));
+        place(this.playersCaption, w / 2, cursor + 7 * k);
+        cursor += 15 * k;
+      }
+      const playersY = cursor + halfH;
+      const playersGap = Math.min(116, (w - 60) / 2);
+      placePills(this.playerButtons, this.playerCount, playersY, playersGap);
+      cursor = playersY + halfH + (tight ? 14 : 18) * k;
+
+      const createY = cursor + 26 * btnScale;
+      scaleButton(this.createButton, btnScale);
+      placeButton(this.createButton, w / 2, createY);
+      cursor = createY + 26 * btnScale + (tight ? 10 : 14) * k;
+
+      const joinY = cursor + 26 * btnScale;
+      scaleButton(this.joinButton, btnScale);
+      placeButton(this.joinButton, w / 2, joinY);
+
+      if (!this.codeEntryOpen) {
+        this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
+      }
+      const hintY = joinY + 26 * btnScale + (tight ? 16 : 22) * k;
+      place(this.hint, w / 2, hintY);
+      this._placed = placed;
+      return hintY + 10 * k;
     };
 
-    this.modeCaption.setVisible(!tight);
-    if (!tight) {
-      this.modeCaption.setPosition(w / 2, cursor + 7);
-      cursor += 7 + 15;
+    let total = build(1);
+    if (total > h - 16) {
+      const k = Math.max(0.42, (h - 16) / total);
+      total = build(k);
     }
-    const modeY = cursor + halfH;
-    const modeGap = Math.min(118, (w - 60) / 2);
-    placePills(this.modeButtons, this.gameMode, modeY, modeGap);
-    cursor = modeY + halfH + (tight ? 12 : 18);
-
-    const soloY = cursor + 29 * btnScale;
-    this.soloButton.setPosition(w / 2, soloY);
-    scaleButton(this.soloButton, btnScale);
-    cursor = soloY + 29 * btnScale + (tight ? 14 : 24);
-
-    this.diffCaption.setVisible(!tight);
-    if (!tight) {
-      this.diffCaption.setPosition(w / 2, cursor + 7);
-      cursor += 7 + 15;
-    }
-    const diffY = cursor + halfH;
-    const diffGap = Math.min(98, (w - 32) / 3);
-    placePills(this.diffButtons, this.difficulty, diffY, diffGap);
-    cursor = diffY + halfH + 10;
-
-    this.playersCaption.setVisible(!tight);
-    if (!tight) {
-      this.playersCaption.setPosition(w / 2, cursor + 7);
-      cursor += 7 + 15;
-    }
-    const playersY = cursor + halfH;
-    const playersGap = Math.min(116, (w - 60) / 2);
-    placePills(this.playerButtons, this.playerCount, playersY, playersGap);
-    cursor = playersY + halfH + (tight ? 14 : 18);
-
-    const createY = cursor + 26 * btnScale;
-    this.createButton.setPosition(w / 2, createY);
-    scaleButton(this.createButton, btnScale);
-    cursor = createY + 26 * btnScale + (tight ? 10 : 14);
-
-    const joinY = cursor + 26 * btnScale;
-    this.joinButton.setPosition(w / 2, joinY);
-    scaleButton(this.joinButton, btnScale);
-
-    if (!this.codeEntryOpen) {
-      this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
-    }
-    this.hint.setPosition(w / 2, Math.min(h - 14, joinY + 26 * btnScale + (tight ? 16 : 22)));
+    const placed = this._placed;
+    this._placed = null;
+    const dy = total < h - 16 ? (h - total) / 2 : 6;
+    for (const p of placed) p.obj.setPosition(p.x, p.y + dy);
   }
 }

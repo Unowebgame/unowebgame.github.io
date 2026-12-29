@@ -71,31 +71,75 @@ export function createDeck(mode) {
   return deck;
 }
 
-// 112 double-sided cards: every light face is paired with a dark face of the
-// same slot, so a Flip card is a Flip card on both sides.
+// A small deterministic generator: the double-sided deck is always the same
+// set of cards (the art for every face is drawn once at boot), while the two
+// sides still carry unrelated faces.
+function seededShuffle(items, seed) {
+  const out = items.slice();
+  let s = seed >>> 0;
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+// 112 double-sided cards: coloured light faces are paired with a mixed set of
+// dark faces so both sides differ (a number never sits opposite the same
+// number), Flip cards stay Flip on both sides and Wilds pair with Wilds.
 function createFlipDeck() {
-  const light = [];
-  const dark = [];
   const lightColors = ['r', 'y', 'g', 'b'];
   const darkColors = ['t', 'o', 'k', 'p'];
+  const lightColored = [];
+  const darkColored = [];
   for (let ci = 0; ci < 4; ci++) {
     const lc = lightColors[ci];
     const dc = darkColors[ci];
     for (let v = 1; v <= 9; v++) {
-      light.push(`${lc}:${v}`, `${lc}:${v}`);
-      dark.push(`${dc}:${v}`, `${dc}:${v}`);
+      lightColored.push(`${lc}:${v}`, `${lc}:${v}`);
+      darkColored.push(`${dc}:${v}`, `${dc}:${v}`);
     }
     for (let i = 0; i < 2; i++) {
-      light.push(`${lc}:S`, `${lc}:R`, `${lc}:D1`, `${lc}:F`);
-      dark.push(`${dc}:SE`, `${dc}:R`, `${dc}:D5`, `${dc}:F`);
+      lightColored.push(`${lc}:S`, `${lc}:R`, `${lc}:D1`);
+      darkColored.push(`${dc}:SE`, `${dc}:R`, `${dc}:D5`);
     }
   }
-  for (let i = 0; i < 4; i++) {
-    light.push('w:W', 'w:W2');
-    dark.push('w:W', 'w:WC');
+  const lightFaces = seededShuffle(lightColored, 9713);
+  const darkFaces = seededShuffle(darkColored, 4421);
+  const numberOn = (face) => {
+    const bits = face.split(':');
+    return /^[1-9]$/.test(bits[1]) ? bits[1] : '';
+  };
+  for (let i = 0; i < lightFaces.length; i++) {
+    const ln = numberOn(lightFaces[i]);
+    if (!ln || ln !== numberOn(darkFaces[i])) continue;
+    for (let j = i + 1; j < lightFaces.length; j++) {
+      const okJ = numberOn(lightFaces[j]) !== ln;
+      const okI = ln !== numberOn(darkFaces[j]);
+      if (okJ && okI) {
+        const tmp = darkFaces[i];
+        darkFaces[i] = darkFaces[j];
+        darkFaces[j] = tmp;
+        break;
+      }
+    }
   }
   const cards = [];
-  for (let i = 0; i < light.length; i++) cards.push(`${light[i]}|${dark[i]}`);
+  for (let i = 0; i < lightFaces.length; i++) cards.push(`${lightFaces[i]}|${darkFaces[i]}`);
+  for (let ci = 0; ci < 4; ci++) {
+    const pair = `${lightColors[ci]}:F|${darkColors[ci]}:F`;
+    cards.push(pair, pair);
+  }
+  for (let i = 0; i < 4; i++) {
+    cards.push('w:W|w:W');
+    cards.push('w:W2|w:WC');
+  }
   return cards;
 }
 
