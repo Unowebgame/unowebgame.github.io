@@ -64,6 +64,7 @@ export function createGame(seats) {
     turn: 0,
     dir: 1,
     drawn: null,
+    called: seats.map(() => false),
     status: 'playing',
     winner: null,
     log: 'Game started — match the color or the number.',
@@ -71,15 +72,38 @@ export function createGame(seats) {
   };
 }
 
+// A UNO call only counts while the seat really holds exactly one card; any
+// other hand size clears it so the next single-card moment needs a new call.
+function syncCalled(state) {
+  if (!Array.isArray(state.called)) {
+    state.called = state.seats.map(() => false);
+  }
+  for (let i = 0; i < state.seats.length; i++) {
+    if (!state.hands[i] || state.hands[i].length !== 1) state.called[i] = false;
+  }
+}
+
 // Applies one action for a seat, mutating the state. Returns null on success
 // or a short reason string on failure.
 export function applyAction(state, seat, action) {
   if (!state || state.status !== 'playing') return 'The game has ended.';
   const n = state.seats.length;
-  if (seat !== state.turn) return 'It is not your turn.';
   if (!action || typeof action.type !== 'string') return 'Unknown action.';
+  if (!Array.isArray(state.called)) state.called = state.seats.map(() => false);
   const hand = state.hands[seat];
+  if (!hand) return 'Unknown player.';
   const name = state.seats[seat].name;
+
+  if (action.type === 'uno') {
+    if (hand.length !== 1) return 'Call UNO only when you hold one card.';
+    if (state.called[seat]) return 'You already called UNO.';
+    state.called[seat] = true;
+    state.log = `${name} called UNO!`;
+    state.updated = Date.now();
+    return null;
+  }
+
+  if (seat !== state.turn) return 'It is not your turn.';
   const top = state.discard[state.discard.length - 1];
 
   if (action.type === 'play') {
@@ -96,12 +120,33 @@ export function applyAction(state, seat, action) {
     state.color = newColor;
     state.drawn = null;
 
+    let forgotUno = false;
     if (hand.length === 0) {
-      state.status = 'over';
-      state.winner = seat;
-      state.log = `${name} played ${describeCard(code)} and won!`;
-      state.updated = Date.now();
-      return null;
+      if (state.called[seat]) {
+        state.called[seat] = false;
+        state.status = 'over';
+        state.winner = seat;
+        state.log = `${name} played ${describeCard(code)} and won!`;
+        state.updated = Date.now();
+        return null;
+      }
+      // Forgetting to call UNO is caught by the opponent: two penalty cards,
+      // and the round goes on.
+      const penalty = drawCards(state, seat, 2);
+      if (penalty === 0) {
+        state.status = 'over';
+        state.winner = seat;
+        state.log = `${name} played ${describeCard(code)} and won!`;
+        state.updated = Date.now();
+        return null;
+      }
+      forgotUno = true;
+    }
+
+    let botUno = false;
+    if (hand.length === 1 && state.seats[seat].bot && !state.called[seat]) {
+      state.called[seat] = true;
+      botUno = true;
     }
 
     let skip = false;
@@ -122,6 +167,8 @@ export function applyAction(state, seat, action) {
 
     let next = stepTurn(state, state.turn);
     const notes = [`${name} played ${describeCard(code)}.`];
+    if (forgotUno) notes.push('Caught without calling UNO — draws 2 penalty cards!');
+    if (botUno) notes.push(`${name} called UNO!`);
     if (card.type === 'wild' || card.type === 'wild4') {
       notes.push(`Color is now ${newColor}.`);
     }
@@ -135,6 +182,7 @@ export function applyAction(state, seat, action) {
     }
     if (card.type === 'reverse' && n > 2) notes.push('Direction reversed.');
     state.turn = next;
+    syncCalled(state);
     state.log = notes.join(' ');
     state.updated = Date.now();
     return null;
@@ -157,6 +205,7 @@ export function applyAction(state, seat, action) {
       state.turn = stepTurn(state, state.turn);
       state.log = `${name} drew a card.`;
     }
+    syncCalled(state);
     state.updated = Date.now();
     return null;
   }
@@ -198,6 +247,9 @@ function playActionFor(state, seat, index) {
 export function aiAction(state, seat) {
   const hand = state.hands[seat];
   if (!hand || hand.length === 0) return { type: 'draw' };
+  if (hand.length === 1 && !(state.called && state.called[seat])) {
+    return { type: 'uno' };
+  }
   if (state.drawn && state.drawn.seat === seat) {
     const idx = hand.lastIndexOf(state.drawn.code);
     if (idx >= 0) return playActionFor(state, seat, idx);

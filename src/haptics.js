@@ -46,7 +46,9 @@ export const HAPTICS = {
 
   win: { events: [{ intensity: 0.5, sharpness: 0.6, time: 0, type: 'transient' }, { intensity: 0.65, sharpness: 0.7, time: 0.12, type: 'transient' }, { intensity: 0.8, sharpness: 0.8, time: 0.24, type: 'transient' }, { duration: 0.5, intensity: 0.5, releaseTime: 0.3, sharpness: 0.3, time: 0.26, type: 'continuous' }] },
 
-  lose: { curves: [{ parameter: 'intensity', points: [{ time: 0.06, value: 0.45 }, { time: 0.5, value: 0.1 }], time: 0 }], events: [{ intensity: 0.7, sharpness: 0.3, time: 0, type: 'transient' }, { duration: 0.45, intensity: 0.45, releaseTime: 0.3, sharpness: 0.15, time: 0.06, type: 'continuous' }] }
+  lose: { curves: [{ parameter: 'intensity', points: [{ time: 0.06, value: 0.45 }, { time: 0.5, value: 0.1 }], time: 0 }], events: [{ intensity: 0.7, sharpness: 0.3, time: 0, type: 'transient' }, { duration: 0.45, intensity: 0.45, releaseTime: 0.3, sharpness: 0.15, time: 0.06, type: 'continuous' }] },
+
+  unoCall: { events: [{ intensity: 0.55, sharpness: 0.8, time: 0, type: 'transient' }, { intensity: 0.7, sharpness: 0.85, time: 0.09, type: 'transient' }, { duration: 0.22, intensity: 0.3, releaseTime: 0.18, sharpness: 0.4, time: 0.1, type: 'continuous' }] }
 };
 
 const channel =

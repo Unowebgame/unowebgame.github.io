@@ -56,6 +56,8 @@ export class GameScene extends Phaser.Scene {
     this.lobbyVisible = false;
     this.pickerVisible = false;
     this.endVisible = false;
+    this.unoState = 'hidden';
+    this.unoPulse = null;
 
     this.buildScene();
     this.bindInput();
@@ -100,6 +102,17 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.topBtnHit.on('pointerdown', () => this.onTopButton());
+
+    this.unoBg = this.add.graphics().setDepth(42);
+    this.unoText = this.add
+      .text(0, 0, 'UNO!', { fontFamily: FONT, fontSize: '19px', fontStyle: '800', color: '#14161c' })
+      .setOrigin(0.5)
+      .setDepth(43);
+    this.unoHit = this.add
+      .rectangle(0, 0, 136, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.unoHit.on('pointerdown', () => this.callUno());
 
     this.messageText = this.add
       .text(0, 0, '', {
@@ -250,6 +263,7 @@ export class GameScene extends Phaser.Scene {
     kb.on('keydown-R', () => {
       if (this.state && this.state.status === 'over') this.again();
     });
+    kb.on('keydown-U', () => this.callUno());
     kb.on('keydown', (event) => {
       if (event.key && event.key.length === 1 && event.key >= '1' && event.key <= '9') {
         this.keyNumber(Number(event.key));
@@ -544,6 +558,7 @@ export class GameScene extends Phaser.Scene {
     this.applyOverlays();
     this.updateHud();
     this.relayout();
+    this.updateUnoPulse();
 
     const state = this.state;
     const status = state ? state.status : 'none';
@@ -630,6 +645,23 @@ export class GameScene extends Phaser.Scene {
     this.endItems.forEach((item) => item.setVisible(this.endVisible));
     this.playAgainButton.setVisible(this.endVisible && (this.mode === 'solo' || this.mode === 'host'));
     this.lobbyButton.setVisible(this.endVisible && this.mode === 'host');
+
+    let unoState = 'hidden';
+    if (
+      state &&
+      state.status === 'playing' &&
+      !this.lobbyVisible &&
+      this.mySeat >= 0 &&
+      Array.isArray(state.hands) &&
+      state.hands[this.mySeat]
+    ) {
+      const hand = state.hands[this.mySeat];
+      if (hand.length === 1) {
+        const called = !!(state.called && state.called[this.mySeat]);
+        unoState = called ? 'called' : 'lit';
+      }
+    }
+    this.unoState = unoState;
 
     [this.lobbyDim, this.pickDim, this.endDim].forEach((dim) => {
       if (dim.input) dim.input.enabled = dim.visible;
@@ -915,6 +947,34 @@ export class GameScene extends Phaser.Scene {
       img.setAlpha(myTurn ? (playable ? 1 : 0.55) : 0.9);
     });
 
+    // UNO call button
+    const unoShown = this.unoState !== 'hidden';
+    if (unoShown) {
+      const ux = w - margin - 76;
+      const uy = handTop - 26;
+      this.unoBg.setPosition(ux, uy);
+      this.unoText.setPosition(ux, uy);
+      this.unoHit.setPosition(ux, uy);
+      this.unoBg.clear();
+      if (this.unoState === 'lit') {
+        this.unoBg.fillStyle(0xf2c11b, 1);
+        this.unoBg.fillRoundedRect(-68, -22, 136, 44, 22);
+        this.unoBg.lineStyle(2, 0xffffff, 0.8);
+        this.unoBg.strokeRoundedRect(-68, -22, 136, 44, 22);
+        this.unoText.setText('UNO!').setColor('#14161c').setFontSize(19);
+      } else {
+        this.unoBg.fillStyle(0x0b1f18, 0.92);
+        this.unoBg.fillRoundedRect(-68, -22, 136, 44, 22);
+        this.unoBg.lineStyle(2, 0xf2c11b, 0.9);
+        this.unoBg.strokeRoundedRect(-68, -22, 136, 44, 22);
+        this.unoText.setText('UNO called').setColor('#ffd54a').setFontSize(14);
+      }
+    }
+    this.unoBg.setVisible(unoShown);
+    this.unoText.setVisible(unoShown);
+    this.unoHit.setVisible(unoShown);
+    if (this.unoHit.input) this.unoHit.input.enabled = unoShown && this.unoState === 'lit';
+
     // color picker overlay
     const pickW = Math.min(w * 0.88, 360);
     const pickH = 216;
@@ -982,6 +1042,56 @@ export class GameScene extends Phaser.Scene {
     if (state.turn !== this.mySeat) return false;
     if (this.mode === 'guest' && this.pendingAction) return false;
     return true;
+  }
+
+  updateUnoPulse() {
+    const lit = this.unoState === 'lit';
+    if (lit && !this.unoPulse) {
+      this.unoPulse = this.tweens.add({
+        targets: [this.unoBg, this.unoText, this.unoHit],
+        scale: 1.09,
+        duration: 520,
+        ease: 'Sine.easeInOut',
+        yoyo: true,
+        repeat: -1
+      });
+    } else if (!lit && this.unoPulse) {
+      this.unoPulse.stop();
+      this.unoPulse = null;
+      this.unoBg.setScale(1);
+      this.unoText.setScale(1);
+      this.unoHit.setScale(1);
+    }
+  }
+
+  callUno() {
+    const state = this.state;
+    if (!state || state.status !== 'playing' || this.mySeat < 0) return;
+    if (!Array.isArray(state.hands) || !state.hands[this.mySeat]) return;
+    if (state.hands[this.mySeat].length !== 1) return;
+    if (state.called && state.called[this.mySeat]) return;
+    if (this.mode === 'guest' && this.pendingAction) return;
+
+    haptic('unoCall');
+
+    if (this.mode === 'guest') {
+      this.pendingAction = true;
+      if (this.pendingTimer) this.pendingTimer.remove();
+      this.pendingTimer = this.time.delayedCall(1200, () => {
+        this.pendingTimer = null;
+        this.pendingAction = false;
+        this.render();
+      });
+      if (this.room) this.room.sendAction({ type: 'uno' });
+      return;
+    }
+
+    const err = applyAction(this.state, this.mySeat, { type: 'uno' });
+    if (err) {
+      this.messageText.setText(err);
+      return;
+    }
+    this.afterStateChange();
   }
 
   sendAction(action) {
