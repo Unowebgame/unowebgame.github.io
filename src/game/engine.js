@@ -105,7 +105,7 @@ export function isPlayable(state, code) {
   return canPlayCard(code, top, state.color);
 }
 
-export const MATCH_TARGET = 500;
+export const MATCH_TARGET = 100;
 
 export function handPoints(cards) {
   let total = 0;
