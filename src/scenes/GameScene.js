@@ -1,8 +1,9 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
 import { createGame, applyAction, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
-import { loadDifficulty, loadPlayers } from '../game/settings.js';
+import { loadDifficulty, loadPlayers, loadVoiceMuted, saveVoiceMuted } from '../game/settings.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
+import { buildEmojiTextures } from '../art/emoji.js';
 import { Sfx } from '../audio/sfx.js';
 import { haptic } from '../haptics.js';
 import { registerIcons } from '../icons.js';
@@ -12,10 +13,10 @@ const FONT = '-apple-system, system-ui, sans-serif';
 const TURN_MS = 10000;
 const CHAT_MAX = 60;
 const REACTIONS = [
-  { key: 'thumbs-up', icon: 'thumbs-up', color: 0x2f9e63 },
-  { key: 'party', icon: 'party-popper', color: 0x8a4fc7 },
-  { key: 'laugh', icon: 'laugh', color: 0xd99a12 },
-  { key: 'wow', icon: 'flame', color: 0xe2582c }
+  { key: 'thumbs-up', emoji: 'emoji-thumbs-up' },
+  { key: 'party', emoji: 'emoji-party' },
+  { key: 'laugh', emoji: 'emoji-laugh' },
+  { key: 'wow', emoji: 'emoji-wow' }
 ];
 
 export class GameScene extends Phaser.Scene {
@@ -32,10 +33,7 @@ export class GameScene extends Phaser.Scene {
       'house',
       'message-circle',
       'pencil',
-      'thumbs-up',
-      'party-popper',
-      'laugh',
-      'flame'
+      'mic'
     ]);
   }
 
@@ -48,6 +46,7 @@ export class GameScene extends Phaser.Scene {
 
   create() {
     if (!this.textures.exists('card-back')) buildCardTextures(this);
+    if (!this.textures.exists('emoji-thumbs-up')) buildEmojiTextures(this);
 
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
     this.state = null;
@@ -101,6 +100,15 @@ export class GameScene extends Phaser.Scene {
     this.chatInput = null;
     this.chatDim = null;
     this.lastReactionAt = 0;
+    this.voiceMuted = loadVoiceMuted();
+    this.activeVoice = null;
+    this.recorder = null;
+    this.recordStream = null;
+    this.recordChunks = null;
+    this.recordSend = false;
+    this.recordStartedAt = 0;
+    this.recordTimeout = null;
+    this.recordTick = null;
 
     this.pushGameHistory();
     this.buildScene();
@@ -183,7 +191,7 @@ export class GameScene extends Phaser.Scene {
     this.reactionPanelBg = this.add.graphics().setDepth(51);
     this.reactionButtons = REACTIONS.map((def, i) => {
       const bg = this.add.graphics().setDepth(52);
-      const icon = this.add.image(0, 0, `icon-${def.icon}`).setDepth(53).setScale(0.26);
+      const icon = this.add.image(0, 0, def.emoji).setDepth(53).setScale(0.44);
       const hit = this.add
         .rectangle(0, 0, 48, 48, 0, 0)
         .setDepth(54)
@@ -192,18 +200,82 @@ export class GameScene extends Phaser.Scene {
       return { def, bg, icon, hit };
     });
     this.customButtonBg = this.add.graphics().setDepth(52);
-    this.customButtonIcon = this.add.image(0, 0, 'icon-pencil').setDepth(53).setScale(0.24);
+    this.customButtonIcon = this.add.image(0, 0, 'icon-pencil').setDepth(53).setScale(0.22);
     this.customButtonHit = this.add
       .rectangle(0, 0, 48, 48, 0, 0)
       .setDepth(54)
       .setInteractive({ useHandCursor: true });
     this.customButtonHit.on('pointerdown', () => this.openChatInput());
+
+    this.micBg = this.add.graphics().setDepth(52);
+    this.micIcon = this.add.image(0, 0, 'icon-mic').setDepth(53).setScale(0.19);
+    this.micText = this.add
+      .text(0, 0, 'Talk', { fontFamily: FONT, fontSize: '13px', fontStyle: '800', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(53);
+    this.micHit = this.add
+      .rectangle(0, 0, 126, 42, 0, 0)
+      .setDepth(54)
+      .setInteractive({ useHandCursor: true });
+    this.micHit.on('pointerdown', () => this.toggleMic());
+
+    this.voiceBg = this.add.graphics().setDepth(52);
+    this.voiceIcon = this.add
+      .image(0, 0, this.voiceMuted ? 'icon-volume-x' : 'icon-volume-2')
+      .setDepth(53)
+      .setScale(0.18);
+    this.voiceText = this.add
+      .text(0, 0, this.voiceMuted ? 'Voice off' : 'Voice on', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: '800',
+        color: '#fff7e0'
+      })
+      .setOrigin(0.5)
+      .setDepth(53);
+    this.voiceHit = this.add
+      .rectangle(0, 0, 126, 42, 0, 0)
+      .setDepth(54)
+      .setInteractive({ useHandCursor: true });
+    this.voiceHit.on('pointerdown', () => this.toggleVoice());
+
+    this.recordBg = this.add.graphics().setDepth(65);
+    this.recordText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '800', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(66);
+    this.recordHit = this.add
+      .rectangle(0, 0, 240, 44, 0, 0)
+      .setDepth(67)
+      .setInteractive({ useHandCursor: true });
+    this.recordHit.on('pointerdown', () => {
+      if (this.recorder) this.stopRecording(true);
+    });
+    this.recordBg.setVisible(false);
+    this.recordText.setVisible(false);
+    this.recordHit.setVisible(false);
+    this.recordShown = false;
+
+    this.reactionHitList = [
+      ...this.reactionButtons.map((b) => b.hit),
+      this.customButtonHit,
+      this.micHit,
+      this.voiceHit
+    ];
     this.reactionItems = [
       this.reactionPanelBg,
       ...this.reactionButtons.flatMap((b) => [b.bg, b.icon, b.hit]),
       this.customButtonBg,
       this.customButtonIcon,
-      this.customButtonHit
+      this.customButtonHit,
+      this.micBg,
+      this.micIcon,
+      this.micText,
+      this.micHit,
+      this.voiceBg,
+      this.voiceIcon,
+      this.voiceText,
+      this.voiceHit
     ];
     this.reactionItems.forEach((item) => item.setVisible(false));
 
@@ -451,6 +523,41 @@ export class GameScene extends Phaser.Scene {
       this.chatWrap = null;
       this.chatOpen = false;
       if (this.input.keyboard) this.input.keyboard.enabled = true;
+      if (this.recordTimeout) {
+        this.recordTimeout.remove();
+        this.recordTimeout = null;
+      }
+      if (this.recordTick) {
+        this.recordTick.remove();
+        this.recordTick = null;
+      }
+      if (this.recorder) {
+        this.recordSend = false;
+        try {
+          if (this.recorder.state !== 'inactive') this.recorder.stop();
+        } catch (err) {
+          /* ignore */
+        }
+        this.recorder = null;
+      }
+      if (this.recordStream) {
+        this.recordStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (err) {
+            /* ignore */
+          }
+        });
+        this.recordStream = null;
+      }
+      if (this.activeVoice) {
+        try {
+          this.activeVoice.pause();
+        } catch (err) {
+          /* ignore */
+        }
+        this.activeVoice = null;
+      }
     });
   }
 
@@ -895,10 +1002,15 @@ export class GameScene extends Phaser.Scene {
     }
     const reactionShown = this.reactionsOpen;
     this.reactionItems.forEach((item) => item.setVisible(reactionShown));
-    this.reactionButtons.forEach((b) => {
-      if (b.hit.input) b.hit.input.enabled = reactionShown;
+    this.reactionHitList.forEach((hit) => {
+      if (hit.input) hit.input.enabled = reactionShown;
     });
-    if (this.customButtonHit.input) this.customButtonHit.input.enabled = reactionShown;
+    if (this.recordBg) {
+      this.recordBg.setVisible(this.recordShown);
+      this.recordText.setVisible(this.recordShown);
+      this.recordHit.setVisible(this.recordShown);
+      if (this.recordHit.input) this.recordHit.input.enabled = this.recordShown;
+    }
 
     let unoState = 'hidden';
     if (
@@ -930,7 +1042,7 @@ export class GameScene extends Phaser.Scene {
     const online = this.mode !== 'solo';
 
     const playingNow = !!(state && state.status === 'playing');
-    this.topText.setText(this.mode === 'solo' ? 'Solo' : playingNow ? '' : `Room ${this.code}`);
+    this.topText.setText(playingNow ? '' : this.mode === 'solo' ? 'Solo' : `Room ${this.code}`);
     this.topBtnIcon.setTexture(this.mode === 'solo' ? 'icon-rotate-ccw' : 'icon-log-out');
     this.endHomeButton.setLabel(this.mode === 'solo' ? 'Home' : 'Leave');
 
@@ -1157,34 +1269,60 @@ export class GameScene extends Phaser.Scene {
     this.muteHit.setPosition(mbX, pillY);
     this.maxPillW = Math.max(110, tbX - 62 - (margin + 80) - 12);
 
-    const rowY = pillY + 54;
+    const panelTop = pillY + 22;
     const rSpacing = 52;
     const panelW = 5 * rSpacing + 16;
+    const panelH = 124;
+    const rowY = panelTop + 34;
+    const row2Y = panelTop + 90;
     this.reactionPanelBg.clear();
     this.reactionPanelBg.fillStyle(0x13202b, 0.98);
-    this.reactionPanelBg.fillRoundedRect(cx - panelW / 2, rowY - 32, panelW, 64, 26);
+    this.reactionPanelBg.fillRoundedRect(cx - panelW / 2, panelTop, panelW, panelH, 26);
     this.reactionPanelBg.lineStyle(2, 0xffffff, 0.16);
-    this.reactionPanelBg.strokeRoundedRect(cx - panelW / 2, rowY - 32, panelW, 64, 26);
+    this.reactionPanelBg.strokeRoundedRect(cx - panelW / 2, panelTop, panelW, panelH, 26);
     this.reactionButtons.forEach((btn, i) => {
       const bx = cx + (i - 2) * rSpacing;
       btn.bg.clear();
       btn.bg.setPosition(bx, rowY);
-      btn.bg.fillStyle(btn.def.color, 1);
-      btn.bg.fillCircle(0, 0, 21);
-      btn.bg.lineStyle(2, 0xffffff, 0.85);
-      btn.bg.strokeCircle(0, 0, 21);
+      btn.bg.fillStyle(0xffffff, 0.12);
+      btn.bg.fillCircle(0, 0, 22);
+      btn.bg.lineStyle(1.5, 0xffffff, 0.28);
+      btn.bg.strokeCircle(0, 0, 22);
       btn.icon.setPosition(bx, rowY);
       btn.hit.setPosition(bx, rowY);
     });
     const customX = cx + 2 * rSpacing;
     this.customButtonBg.clear();
     this.customButtonBg.setPosition(customX, rowY);
-    this.customButtonBg.fillStyle(0x24425a, 1);
-    this.customButtonBg.fillCircle(0, 0, 21);
-    this.customButtonBg.lineStyle(2, 0xffffff, 0.6);
-    this.customButtonBg.strokeCircle(0, 0, 21);
+    this.customButtonBg.fillStyle(0x24425a, 0.95);
+    this.customButtonBg.fillCircle(0, 0, 22);
+    this.customButtonBg.lineStyle(1.5, 0xffffff, 0.5);
+    this.customButtonBg.strokeCircle(0, 0, 22);
     this.customButtonIcon.setPosition(customX, rowY);
     this.customButtonHit.setPosition(customX, rowY);
+
+    const recording = !!this.recorder;
+    const micX = cx - 66;
+    this.micBg.clear();
+    this.micBg.setPosition(micX, row2Y);
+    this.micBg.fillStyle(recording ? 0xc0392b : 0x24425a, 0.95);
+    this.micBg.fillRoundedRect(-62, -20, 124, 40, 20);
+    this.micBg.lineStyle(1.5, 0xffffff, recording ? 0.8 : 0.45);
+    this.micBg.strokeRoundedRect(-62, -20, 124, 40, 20);
+    this.micIcon.setPosition(micX - 38, row2Y);
+    this.micText.setText(recording ? 'Stop' : 'Talk').setPosition(micX + 12, row2Y);
+    this.micHit.setPosition(micX, row2Y);
+
+    const voiceX = cx + 66;
+    this.voiceBg.clear();
+    this.voiceBg.setPosition(voiceX, row2Y);
+    this.voiceBg.fillStyle(0x0b1f18, 0.92);
+    this.voiceBg.fillRoundedRect(-62, -20, 124, 40, 20);
+    this.voiceBg.lineStyle(1.5, 0xffffff, this.voiceMuted ? 0.25 : 0.45);
+    this.voiceBg.strokeRoundedRect(-62, -20, 124, 40, 20);
+    this.voiceIcon.setPosition(voiceX - 40, row2Y);
+    this.voiceText.setText(this.voiceMuted ? 'Voice off' : 'Voice on').setPosition(voiceX + 10, row2Y);
+    this.voiceHit.setPosition(voiceX, row2Y);
 
     // sizes
     const pileH = Phaser.Math.Clamp(short ? h * 0.25 : minSide * 0.26, 68, 168);
@@ -1306,6 +1444,10 @@ export class GameScene extends Phaser.Scene {
 
     // UNO call button
     this.myScoreText.setPosition(margin, handTop - 26);
+    const recY = handY - handH * 1.55;
+    this.recordBg.setPosition(cx, recY);
+    this.recordText.setPosition(cx, recY);
+    this.recordHit.setPosition(cx, recY);
     const unoShown = this.unoState !== 'hidden';
     if (unoShown) {
       const ux = w - margin - 76;
@@ -1788,9 +1930,9 @@ export class GameScene extends Phaser.Scene {
     this.render();
   }
 
-  sendReaction(payload) {
+  sendReaction(payload, force = false) {
     const now = Date.now();
-    if (now - this.lastReactionAt < 350) return;
+    if (!force && now - this.lastReactionAt < 350) return;
     this.lastReactionAt = now;
     if (this.mode !== 'solo' && this.room) this.room.sendReaction(payload);
     if (this.mySeat >= 0) this.showReaction(this.mySeat, payload);
@@ -1828,21 +1970,48 @@ export class GameScene extends Phaser.Scene {
     y = Phaser.Math.Clamp(y, 96, H - 170);
 
     const objs = [];
+    let voiceClip = null;
     if (payload.kind === 'icon') {
       const def = REACTIONS.find((r) => r.key === payload.value);
       if (!def) return;
       const gfx = this.add.graphics().setDepth(60);
-      gfx.fillStyle(0x000000, 0.25);
-      gfx.fillCircle(0, 3, 23);
-      gfx.fillStyle(def.color, 1);
-      gfx.fillCircle(0, 0, 22);
-      gfx.lineStyle(2, 0xffffff, 0.9);
-      gfx.strokeCircle(0, 0, 22);
-      gfx.fillStyle(def.color, 1);
-      gfx.fillTriangle(-8, 16, 8, 16, 0, 30);
+      gfx.fillStyle(0x0b1f18, 0.55);
+      gfx.fillCircle(0, 4, 30);
+      gfx.fillStyle(0xffffff, 0.18);
+      gfx.fillCircle(0, 0, 28);
+      gfx.lineStyle(2, 0xffffff, 0.55);
+      gfx.strokeCircle(0, 0, 28);
       gfx.setPosition(x, y);
-      const icon = this.add.image(x, y, `icon-${def.icon}`).setDepth(61).setScale(0.3);
-      objs.push(gfx, icon);
+      const emoji = this.add.image(x, y, def.emoji).setDepth(61).setScale(0.62);
+      objs.push(gfx, emoji);
+    } else if (payload.kind === 'voice') {
+      const clip = payload.value;
+      if (!clip || typeof clip.data !== 'string' || !clip.data.length) return;
+      const secs = Phaser.Math.Clamp(Math.round(Number(clip.secs) || 1), 1, 15);
+      const label = this.add
+        .text(x + 10, y, `Voice · ${secs}s`, {
+          fontFamily: FONT,
+          fontSize: '14px',
+          fontStyle: '700',
+          color: '#14161c'
+        })
+        .setOrigin(0.5)
+        .setDepth(61);
+      const bw = label.width + 66;
+      const bh = 40;
+      const gfx = this.add.graphics().setDepth(60);
+      gfx.fillStyle(0x000000, 0.22);
+      gfx.fillRoundedRect(-bw / 2 + 1, -bh / 2 + 3, bw, bh, 18);
+      gfx.fillStyle(0xfff7e0, 1);
+      gfx.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 18);
+      gfx.lineStyle(1.5, 0x14161c, 0.25);
+      gfx.strokeRoundedRect(-bw / 2, -bh / 2, bw, bh, 18);
+      gfx.fillStyle(0xfff7e0, 1);
+      gfx.fillTriangle(-8, bh / 2 - 2, 8, bh / 2 - 2, 0, bh / 2 + 12);
+      gfx.setPosition(x, y);
+      const mic = this.add.image(x - bw / 2 + 22, y, 'emoji-mic').setDepth(61).setScale(0.32);
+      objs.push(gfx, mic, label);
+      voiceClip = clip;
     } else if (payload.kind === 'text') {
       const raw = typeof payload.value === 'string' ? payload.value : '';
       const text = raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
@@ -1876,6 +2045,9 @@ export class GameScene extends Phaser.Scene {
     }
 
     const bases = objs.map((o) => o.scaleX);
+    if (voiceClip && !(seat === this.mySeat && this.mode !== 'solo')) {
+      this.playVoiceClip(voiceClip);
+    }
     objs.forEach((o, i) => {
       o.setAlpha(0);
       o.setScale(bases[i] * 0.4);
@@ -1901,6 +2073,272 @@ export class GameScene extends Phaser.Scene {
         });
       }
     });
+  }
+
+  toggleVoice() {
+    this.voiceMuted = !this.voiceMuted;
+    saveVoiceMuted(this.voiceMuted);
+    this.voiceIcon.setTexture(this.voiceMuted ? 'icon-volume-x' : 'icon-volume-2');
+    this.voiceText.setText(this.voiceMuted ? 'Voice off' : 'Voice on');
+    if (this.voiceMuted && this.activeVoice) {
+      try {
+        this.activeVoice.pause();
+      } catch (err) {
+        /* ignore */
+      }
+      this.activeVoice = null;
+    }
+    haptic('tick');
+    this.relayout();
+  }
+
+  async toggleMic() {
+    if (this.recorder) {
+      this.stopRecording(true);
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      this.flashNotice('Microphone is not available in this browser.');
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      this.flashNotice('Allow microphone access to talk at the table.');
+      return;
+    }
+    if (!this.scene || !this.scene.isActive || !this.scene.isActive()) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch (err) {
+          /* ignore */
+        }
+      });
+      return;
+    }
+    let recorder;
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/ogg;codecs=opus'];
+    let chosen = '';
+    for (const type of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type)) {
+          chosen = type;
+          break;
+        }
+      } catch (err) {
+        /* ignore */
+      }
+    }
+    try {
+      recorder = chosen ? new MediaRecorder(stream, { mimeType: chosen }) : new MediaRecorder(stream);
+    } catch (err) {
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch (err2) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (e) {
+            /* ignore */
+          }
+        });
+        this.flashNotice('Could not start the microphone.');
+        return;
+      }
+    }
+    const chunks = [];
+    const startedAt = Date.now();
+    this.recorder = recorder;
+    this.recordStream = stream;
+    this.recordChunks = chunks;
+    this.recordStartedAt = startedAt;
+    this.recordSend = false;
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) chunks.push(event.data);
+    };
+    recorder.onerror = () => {
+      this.stopRecording(false);
+    };
+    recorder.onstop = () => {
+      const activeStream = this.recordStream;
+      this.recordStream = null;
+      if (activeStream) {
+        activeStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (err) {
+            /* ignore */
+          }
+        });
+      }
+      const shouldSend = this.recordSend;
+      this.recordSend = false;
+      this.hideRecordingPill();
+      const parts = this.recordChunks || [];
+      this.recordChunks = null;
+      const secs = Math.max(1, Math.min(15, Math.round((Date.now() - startedAt) / 1000)));
+      if (!shouldSend) return;
+      const mime = recorder.mimeType || 'audio/webm';
+      let blob;
+      try {
+        blob = new Blob(parts, { type: mime });
+      } catch (err) {
+        this.flashNotice('Could not save the voice note.');
+        return;
+      }
+      if (!blob.size) {
+        this.flashNotice('Nothing was recorded.');
+        return;
+      }
+      if (blob.size > 300000) {
+        this.flashNotice('Voice note was too long.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        if (comma < 0) return;
+        this.sendReaction(
+          { kind: 'voice', value: { mime: blob.type || 'audio/webm', data: result.slice(comma + 1), secs } },
+          true
+        );
+      };
+      reader.onerror = () => {};
+      reader.readAsDataURL(blob);
+    };
+    try {
+      recorder.start();
+    } catch (err) {
+      this.stopRecording(false);
+      this.flashNotice('Could not start recording.');
+      return;
+    }
+    haptic('cardPlay');
+    this.reactionsOpen = false;
+    this.showRecordingPill();
+    this.render();
+    this.recordTimeout = this.time.delayedCall(12000, () => {
+      if (this.recorder) this.stopRecording(true);
+    });
+    this.recordTick = this.time.addEvent({
+      delay: 250,
+      loop: true,
+      callback: () => this.updateRecordingPill()
+    });
+  }
+
+  stopRecording(send) {
+    const rec = this.recorder;
+    if (!rec) return;
+    this.recordSend = !!send;
+    if (this.recordTimeout) {
+      this.recordTimeout.remove();
+      this.recordTimeout = null;
+    }
+    if (this.recordTick) {
+      this.recordTick.remove();
+      this.recordTick = null;
+    }
+    this.recorder = null;
+    try {
+      if (rec.state !== 'inactive') {
+        rec.stop();
+      } else if (typeof rec.onstop === 'function') {
+        rec.onstop();
+      }
+    } catch (err) {
+      if (typeof rec.onstop === 'function') rec.onstop();
+    }
+  }
+
+  showRecordingPill() {
+    this.recordShown = true;
+    this.updateRecordingPill();
+  }
+
+  hideRecordingPill() {
+    this.recordShown = false;
+    this.recordBg.clear();
+    this.recordBg.setVisible(false);
+    this.recordText.setVisible(false);
+    this.recordHit.setVisible(false);
+    if (this.recordHit.input) this.recordHit.input.enabled = false;
+  }
+
+  updateRecordingPill() {
+    if (!this.recorder) return;
+    const elapsed = Math.min(12, Math.max(0, Math.round((Date.now() - this.recordStartedAt) / 1000)));
+    this.recordBg.clear();
+    this.recordBg.fillStyle(0x7a1f1f, 0.95);
+    this.recordBg.fillRoundedRect(-118, -17, 236, 34, 17);
+    this.recordBg.lineStyle(1.5, 0xffffff, 0.55);
+    this.recordBg.strokeRoundedRect(-118, -17, 236, 34, 17);
+    this.recordBg.fillStyle(0xff6b5c, 1);
+    this.recordBg.fillCircle(-100, 0, 5);
+    this.recordText.setText(`Recording ${elapsed}s · tap to send`);
+    this.recordBg.setVisible(true);
+    this.recordText.setVisible(true);
+    this.recordHit.setVisible(true);
+    if (this.recordHit.input) this.recordHit.input.enabled = true;
+  }
+
+  flashNotice(text) {
+    const size = this.scale.gameSize;
+    const notice = this.add
+      .text(size.width / 2, Math.max(150, this.handMetrics.handY - this.handMetrics.handH * 2.1), text, {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: '700',
+        color: '#fff7e0',
+        backgroundColor: '#13202b',
+        padding: { x: 12, y: 8 },
+        align: 'center',
+        wordWrap: { width: Math.min(260, size.width - 60) }
+      })
+      .setOrigin(0.5)
+      .setDepth(68);
+    this.tweens.add({
+      targets: notice,
+      alpha: 0,
+      delay: 1900,
+      duration: 400,
+      onComplete: () => notice.destroy()
+    });
+  }
+
+  playVoiceClip(clip) {
+    if (this.voiceMuted) return;
+    if (!clip || typeof clip.data !== 'string' || clip.data.length > 500000) return;
+    const mime = typeof clip.mime === 'string' && clip.mime.indexOf('audio/') === 0 ? clip.mime : 'audio/webm';
+    try {
+      const binary = atob(clip.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const blob = new Blob([bytes], { type: mime });
+      const url = URL.createObjectURL(blob);
+      if (this.activeVoice) {
+        try {
+          this.activeVoice.pause();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      const audio = new Audio(url);
+      this.activeVoice = audio;
+      const cleanup = () => {
+        URL.revokeObjectURL(url);
+        if (this.activeVoice === audio) this.activeVoice = null;
+      };
+      audio.onended = cleanup;
+      audio.onerror = cleanup;
+      const playing = audio.play();
+      if (playing && playing.catch) playing.catch(() => cleanup());
+    } catch (err) {
+      /* ignore */
+    }
   }
 
   openChatInput() {

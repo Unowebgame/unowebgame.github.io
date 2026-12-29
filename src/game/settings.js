@@ -49,3 +49,21 @@ export function savePlayers(count) {
     /* ignore */
   }
 }
+
+const VOICE_KEY = 'uno-voice-muted';
+
+export function loadVoiceMuted() {
+  try {
+    return window.localStorage.getItem(VOICE_KEY) === '1';
+  } catch (err) {
+    return false;
+  }
+}
+
+export function saveVoiceMuted(muted) {
+  try {
+    window.localStorage.setItem(VOICE_KEY, muted ? '1' : '0');
+  } catch (err) {
+    /* ignore */
+  }
+}

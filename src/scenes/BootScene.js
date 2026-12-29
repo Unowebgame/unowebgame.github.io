@@ -1,4 +1,5 @@
 import { buildCardTextures, CARD_TEXTURE_H } from '../art/cards.js';
+import { buildEmojiTextures } from '../art/emoji.js';
 import { haptic } from '../haptics.js';
 import { makeButton } from '../ui/button.js';
 import {
@@ -37,6 +38,7 @@ export class BootScene extends Phaser.Scene {
 
   create() {
     buildCardTextures(this);
+    buildEmojiTextures(this);
 
     const linkedRoom = readRoomFromUrl();
     if (linkedRoom) {
