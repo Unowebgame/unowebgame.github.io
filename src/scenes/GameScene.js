@@ -2,6 +2,7 @@ import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
 import { createGame, applyAction, aiAction, isPlayable } from '../game/engine.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
+import { Sfx } from '../audio/sfx.js';
 import { haptic } from '../haptics.js';
 import { registerIcons } from '../icons.js';
 import { makeButton } from '../ui/button.js';
@@ -14,7 +15,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload() {
-    registerIcons(this, ['rotate-ccw', 'log-out']);
+    registerIcons(this, ['rotate-ccw', 'log-out', 'volume-2', 'volume-x']);
   }
 
   init(data) {
@@ -58,6 +59,8 @@ export class GameScene extends Phaser.Scene {
     this.endVisible = false;
     this.unoState = 'hidden';
     this.unoPulse = null;
+    this.sfx = new Sfx(this);
+    this.sfxPrev = null;
 
     this.buildScene();
     this.bindInput();
@@ -102,6 +105,17 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.topBtnHit.on('pointerdown', () => this.onTopButton());
+
+    this.muteBg = this.add.graphics().setDepth(42);
+    this.muteIcon = this.add
+      .image(0, 0, this.sfx.muted ? 'icon-volume-x' : 'icon-volume-2')
+      .setDepth(43)
+      .setScale(0.19);
+    this.muteHit = this.add
+      .rectangle(0, 0, 44, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.muteHit.on('pointerdown', () => this.toggleMute());
 
     this.unoBg = this.add.graphics().setDepth(42);
     this.unoText = this.add
@@ -563,11 +577,16 @@ export class GameScene extends Phaser.Scene {
     const state = this.state;
     const status = state ? state.status : 'none';
     if (status === 'over' && this.prevStatus !== 'over') {
-      haptic(state.winner === this.mySeat ? 'win' : 'lose');
+      const won = state.winner === this.mySeat;
+      haptic(won ? 'win' : 'lose');
+      if (won) this.sfx.fanfare();
+      else this.sfx.thud();
     }
     if (status === 'playing' && state.turn === this.mySeat && this.prevTurn !== this.mySeat) {
       haptic('myTurn');
+      this.sfx.chime();
     }
+    this.updateSounds();
     this.prevStatus = status;
     this.prevTurn = state && status === 'playing' ? state.turn : -1;
     this.scheduleBot();
@@ -843,6 +862,16 @@ export class GameScene extends Phaser.Scene {
     this.topBtnIcon.setPosition(tbX, pillY);
     this.topBtnHit.setPosition(tbX, pillY);
 
+    const mbX = tbX - 44;
+    this.muteBg.clear();
+    this.muteBg.setPosition(mbX, pillY);
+    this.muteBg.fillStyle(0x0b1f18, 0.85);
+    this.muteBg.fillCircle(0, 0, 18);
+    this.muteBg.lineStyle(1.5, 0xffffff, this.sfx.muted ? 0.5 : 0.25);
+    this.muteBg.strokeCircle(0, 0, 18);
+    this.muteIcon.setPosition(mbX, pillY);
+    this.muteHit.setPosition(mbX, pillY);
+
     // sizes
     const pileH = Phaser.Math.Clamp(short ? h * 0.25 : minSide * 0.26, 68, 168);
     let handH = Phaser.Math.Clamp(short ? h * 0.22 : minSide * 0.22, 70, 150);
@@ -1055,6 +1084,36 @@ export class GameScene extends Phaser.Scene {
     if (state.turn !== this.mySeat) return false;
     if (this.mode === 'guest' && this.pendingAction) return false;
     return true;
+  }
+
+  toggleMute() {
+    const muted = this.sfx.toggleMuted();
+    this.muteIcon.setTexture(muted ? 'icon-volume-x' : 'icon-volume-2');
+    haptic('tick');
+    this.relayout();
+  }
+
+  // Listens for changes between two table states: a card landing, a draw.
+  updateSounds() {
+    const state = this.state;
+    const status = state ? state.status : 'none';
+    const current =
+      state && Array.isArray(state.discard)
+        ? {
+            discard: state.discard.length,
+            deck: Array.isArray(state.deck) ? state.deck.length : 0,
+            status
+          }
+        : null;
+    const prev = this.sfxPrev;
+    this.sfxPrev = current;
+    if (!current || !prev) return;
+    if (current.status !== 'playing' || prev.status !== 'playing') return;
+    if (current.discard > prev.discard) {
+      this.sfx.snap();
+    } else if (current.deck < prev.deck) {
+      this.sfx.swoosh();
+    }
   }
 
   updateUnoPulse() {
