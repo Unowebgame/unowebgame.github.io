@@ -42,7 +42,8 @@ export class Sfx {
     if (!ctx) return null;
     if (ctx.state === 'suspended') {
       try {
-        ctx.resume();
+        const resuming = ctx.resume();
+        if (resuming && resuming.catch) resuming.catch(() => {});
       } catch (err) {
         /* ignore */
       }

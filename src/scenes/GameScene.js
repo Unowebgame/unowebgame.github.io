@@ -9,6 +9,7 @@ import { registerIcons } from '../icons.js';
 import { makeButton } from '../ui/button.js';
 
 const FONT = '-apple-system, system-ui, sans-serif';
+const TURN_MS = 10000;
 
 export class GameScene extends Phaser.Scene {
   constructor() {
@@ -68,10 +69,22 @@ export class GameScene extends Phaser.Scene {
     this.playFlyer = null;
     this.playTween = null;
     this.lastPlayedFrom = null;
+    this.turnDeadline = 0;
+    this.turnKey = '';
+    this.turnLeft = 0;
+    this.lastTimerSecs = -1;
+    this.pillBaseLabel = '';
+    this.pillBaseColor = '#ffd54a';
+    this.maxPillW = 210;
 
     this.pushGameHistory();
     this.buildScene();
     this.bindInput();
+    this.timerTick = this.time.addEvent({
+      delay: 200,
+      loop: true,
+      callback: () => this.updateTurnTimer()
+    });
     this.setupMode();
   }
 
@@ -353,6 +366,10 @@ export class GameScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       window.removeEventListener('popstate', this.onPopState);
+      if (this.timerTick) {
+        this.timerTick.remove();
+        this.timerTick = null;
+      }
       if (this.botTimer) {
         this.botTimer.remove();
         this.botTimer = null;
@@ -727,6 +744,7 @@ export class GameScene extends Phaser.Scene {
     this.updateSounds();
     this.prevStatus = status;
     this.prevTurn = state && status === 'playing' ? state.turn : -1;
+    this.updateTurnTimer();
     this.scheduleBot();
   }
 
@@ -871,13 +889,9 @@ export class GameScene extends Phaser.Scene {
     if (state && state.status === 'playing' && state.pending && state.pending.count > 0) {
       label = `${label} · +${state.pending.count}`;
     }
-    this.pillText.setText(label).setColor(color);
-    const pw = Math.max(104, this.pillText.width + 30);
-    this.pillGfx.clear();
-    this.pillGfx.fillStyle(0x0b1f18, 0.85);
-    this.pillGfx.fillRoundedRect(-pw / 2, -15, pw, 30, 15);
-    this.pillGfx.lineStyle(1.5, 0xffffff, 0.22);
-    this.pillGfx.strokeRoundedRect(-pw / 2, -15, pw, 30, 15);
+    this.pillBaseLabel = label;
+    this.pillBaseColor = color;
+    this.drawPill();
 
     const playing = !!(state && state.status === 'playing' && Array.isArray(state.discard) && state.discard.length);
     if (playing) {
@@ -1057,6 +1071,7 @@ export class GameScene extends Phaser.Scene {
     this.muteBg.strokeCircle(0, 0, 18);
     this.muteIcon.setPosition(mbX, pillY);
     this.muteHit.setPosition(mbX, pillY);
+    this.maxPillW = Math.max(120, tbX - 62 - (margin + 36) - 14);
 
     // sizes
     const pileH = Phaser.Math.Clamp(short ? h * 0.25 : minSide * 0.26, 68, 168);
@@ -1570,6 +1585,75 @@ export class GameScene extends Phaser.Scene {
         if (delta > 0) this.animateOpponentDraw(i, delta);
       }
     }
+  }
+
+  // ---------- turn timer ----------
+
+  drawPill() {
+    let label = this.pillBaseLabel || '';
+    let color = this.pillBaseColor || '#ffd54a';
+    if (this.turnKey) {
+      label = `${label} · ${this.turnLeft}s`;
+      if (this.turnLeft <= 3) color = '#ff7d6b';
+    }
+    const maxW = this.maxPillW || 210;
+    this.pillText.setFontSize(14);
+    this.pillText.setText(label).setColor(color);
+    if (this.pillText.width + 30 > maxW) this.pillText.setFontSize(12);
+    if (this.pillText.width + 30 > maxW) this.pillText.setFontSize(11);
+    const pw = Math.max(104, this.pillText.width + 30);
+    this.pillGfx.clear();
+    this.pillGfx.fillStyle(0x0b1f18, 0.85);
+    this.pillGfx.fillRoundedRect(-pw / 2, -15, pw, 30, 15);
+    this.pillGfx.lineStyle(1.5, 0xffffff, 0.22);
+    this.pillGfx.strokeRoundedRect(-pw / 2, -15, pw, 30, 15);
+  }
+
+  // Each turn gets ten seconds. The authoritative side (solo, or the room
+  // host) enforces it: when the clock runs out the seat draws a card and the
+  // turn passes on. Every client shows the same countdown by its own clock.
+  updateTurnTimer() {
+    const state = this.state;
+    const active = !!(state && state.status === 'playing' && Array.isArray(state.hands));
+    if (!active) {
+      this.turnKey = '';
+      this.turnDeadline = 0;
+      this.lastTimerSecs = -1;
+      if (this.turnLeft !== 0) {
+        this.turnLeft = 0;
+        this.drawPill();
+      }
+      return;
+    }
+    const key = `${state.round || 1}:${state.turn}`;
+    const authoritative = this.mode === 'solo' || this.mode === 'host';
+    if (key !== this.turnKey) {
+      this.turnKey = key;
+      this.turnDeadline = Date.now() + TURN_MS;
+      this.lastTimerSecs = -1;
+    } else if (this.pickerOpen && authoritative) {
+      // Picking a wild colour holds the clock instead of losing the turn.
+      this.turnDeadline = Date.now() + TURN_MS;
+    }
+    const remaining = Math.max(0, this.turnDeadline - Date.now());
+    const secs = Math.max(0, Math.ceil(remaining / 1000));
+    if (secs !== this.lastTimerSecs) {
+      this.lastTimerSecs = secs;
+      this.turnLeft = secs;
+      this.drawPill();
+    }
+    if (authoritative && remaining <= 0 && !this.pickerOpen && !this.leaving) {
+      this.fireTimeout(state.turn);
+    }
+  }
+
+  fireTimeout(seat) {
+    const state = this.state;
+    if (!state || state.status !== 'playing' || state.turn !== seat) return;
+    const err = applyAction(state, seat, { type: 'timeout' });
+    if (err) return;
+    if (seat === this.mySeat) haptic('cardError');
+    this.afterStateChange();
   }
 
   updateUnoPulse() {

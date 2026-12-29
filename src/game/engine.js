@@ -305,6 +305,40 @@ export function applyAction(state, seat, action) {
     return null;
   }
 
+  // The turn clock ran out: draw a card (or take a pending Draw pile) and
+  // hand the turn to the next player.
+  if (action.type === 'timeout') {
+    if (state.pending && state.pending.count > 0) {
+      const owed = state.pending.count;
+      state.pending = null;
+      state.drawn = null;
+      const taken = drawCards(state, seat, owed);
+      state.turn = stepTurn(state, state.turn);
+      syncCalled(state);
+      state.log = `${name} ran out of time and took ${taken} cards.`;
+      state.updated = Date.now();
+      return null;
+    }
+    if (state.drawn && state.drawn.seat === seat) {
+      state.drawn = null;
+      state.turn = stepTurn(state, state.turn);
+      state.log = `${name} ran out of time and passed.`;
+      state.updated = Date.now();
+      return null;
+    }
+    const code = drawFromDeck(state);
+    if (code) hand.push(code);
+    state.drawn = null;
+    state.pending = null;
+    state.turn = stepTurn(state, state.turn);
+    syncCalled(state);
+    state.log = code
+      ? `${name} ran out of time and drew a card.`
+      : `${name} ran out of time — the deck is empty.`;
+    state.updated = Date.now();
+    return null;
+  }
+
   return 'Unknown action.';
 }
 
