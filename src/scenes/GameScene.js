@@ -108,6 +108,10 @@ export class GameScene extends Phaser.Scene {
     this.playFlyer = null;
     this.playTween = null;
     this.lastPlayedFrom = null;
+    this.flipAnim = false;
+    this.flipTweens = [];
+    this.flipBanner = null;
+    this.flipBannerTimer = null;
     this.turnDeadline = 0;
     this.turnKey = '';
     this.turnLeft = 0;
@@ -1216,6 +1220,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   rebuildDynamic() {
+    this.cancelFlipAnim();
     for (const img of this.handImages) img.destroy();
     this.handImages = [];
     for (const view of this.opponentViews) {
@@ -2380,6 +2385,7 @@ export class GameScene extends Phaser.Scene {
     const cur = {
       status: state.status,
       round: state.round || 1,
+      side: state.mode === 'flip' ? state.side || 'light' : 'light',
       top: state.discard.length ? state.discard[state.discard.length - 1] : null,
       discardLen: state.discard.length,
       deckLen: Array.isArray(state.deck) ? state.deck.length : 0,
@@ -2399,6 +2405,22 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
+    // A Flip card turned UNO Flip over: the whole table flips instead of the
+    // usual play animation, unless another animation is still on its way.
+    const sideFlipped =
+      !!prev.side &&
+      cur.status === 'playing' &&
+      prev.status === 'playing' &&
+      cur.round === prev.round &&
+      cur.side !== prev.side;
+    if (sideFlipped && !this.playTween && !this.flipAnim) {
+      const topCode = cur.top || prev.top;
+      if (topCode) {
+        this.startFlipAnimation(prev.side, cur.side, cur.top, prev.top);
+        return;
+      }
+    }
+
     if (cur.discardLen > prev.discardLen && cur.top) {
       const actor = prev.hands.findIndex((h, i) => (cur.hands[i] || []).length < h.length);
       this.animatePlayedCard(cur.top, actor, prev.top);
@@ -2413,6 +2435,179 @@ export class GameScene extends Phaser.Scene {
         if (delta > 0) this.animateOpponentDraw(i, delta);
       }
     }
+  }
+
+  // ---------- UNO Flip table-wide flip animation ----------
+
+  cancelFlipAnim() {
+    if (this.flipTweens && this.flipTweens.length) {
+      for (const tw of this.flipTweens) {
+        try {
+          tw.stop();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      this.flipTweens = [];
+    }
+    if (this.flipBannerTimer) {
+      this.flipBannerTimer.remove();
+      this.flipBannerTimer = null;
+    }
+    if (this.flipBanner) {
+      for (const o of this.flipBanner) {
+        try {
+          if (o.active) o.destroy();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      this.flipBanner = null;
+    }
+    if (this.flipAnim) {
+      this.flipAnim = false;
+      if (this.drawImage) this.drawImage.setScale(this.pileScale);
+      if (this.discardImage) this.discardImage.setScale(this.pileScale);
+    }
+  }
+
+  showFlipBanner(newSide) {
+    const size = this.scale.gameSize;
+    const dark = newSide === 'dark';
+    const strip = this.add
+      .rectangle(size.width / 2, size.height * 0.5, size.width, 58, 0x081410, 0.72)
+      .setDepth(70)
+      .setAlpha(0);
+    const title = this.add
+      .text(size.width / 2, size.height * 0.5, dark ? 'DARK SIDE' : 'LIGHT SIDE', {
+        fontFamily: FONT,
+        fontSize: '30px',
+        fontStyle: '800',
+        color: dark ? '#d9a6ff' : '#ffd54a',
+        stroke: '#0b1f18',
+        strokeThickness: 6
+      })
+      .setOrigin(0.5)
+      .setDepth(71)
+      .setAlpha(0);
+    this.flipBanner = [strip, title];
+    const openTween = this.tweens.add({
+      targets: [strip, title],
+      alpha: 1,
+      duration: 120,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        this.flipBannerTimer = this.time.delayedCall(520, () => {
+          this.flipBannerTimer = null;
+          if (!this.flipBanner) return;
+          this.tweens.add({
+            targets: this.flipBanner,
+            alpha: 0,
+            duration: 280,
+            ease: 'Quad.easeIn',
+            onComplete: () => {
+              if (this.flipBanner) {
+                this.flipBanner.forEach((o) => {
+                  if (o.active) o.destroy();
+                });
+                this.flipBanner = null;
+              }
+            }
+          });
+        });
+      }
+    });
+    this.flipTweens.push(openTween);
+  }
+
+  // Every card squashes flat, turns over to the other side and springs back,
+  // with the draw pile, the discard pile and the banner doing the same.
+  startFlipAnimation(oldSide, newSide, topCode, oldTopCode) {
+    const state = this.state;
+    if (!state || !Array.isArray(state.hands) || this.flipAnim) return;
+    this.flipAnim = true;
+    const dark = newSide === 'dark';
+    const oldDark = oldSide === 'dark';
+    const newBack = dark ? 'card-back-dark' : 'card-back';
+    const oldBack = oldDark ? 'card-back-dark' : 'card-back';
+    const shownTop = topCode || oldTopCode;
+    const entries = [];
+    const addEntry = (obj, face) => {
+      if (!obj || !obj.scene) return;
+      entries.push({ obj, base: obj.scaleX || 1, face });
+    };
+
+    // Show the side that was in play before the flip went through.
+    for (const img of this.handImages) {
+      if (!img || !img.scene || !img.cardCode) continue;
+      img.setTexture(cardTextureKey(img.cardCode, oldSide));
+      addEntry(img, () => img.setTexture(cardTextureKey(img.cardCode, newSide)));
+    }
+    for (const view of this.opponentViews) {
+      if (!view || !view.card || !view.card.scene) continue;
+      view.card.setTexture(oldBack);
+      addEntry(view.card, () => view.card.setTexture(newBack));
+    }
+    this.drawImage.setTexture(oldBack);
+    addEntry(this.drawImage, () => this.drawImage.setTexture(newBack));
+    if (shownTop) {
+      this.discardImage.setTexture(cardTextureKey(shownTop, oldSide));
+      addEntry(this.discardImage, () => this.discardImage.setTexture(cardTextureKey(shownTop, newSide)));
+    }
+
+    if (entries.length === 0) {
+      this.flipAnim = false;
+      return;
+    }
+
+    let remaining = entries.length;
+    let swapped = false;
+    const swap = () => {
+      if (swapped) return;
+      swapped = true;
+      let rising = entries.length;
+      const finishOne = () => {
+        rising -= 1;
+        if (rising <= 0) this.flipAnim = false;
+      };
+      for (const e of entries) {
+        if (!e.obj || !e.obj.scene) {
+          finishOne();
+          continue;
+        }
+        e.obj.setScale(e.base);
+        e.obj.scaleX = 0.001;
+        e.face();
+        const tw = this.tweens.add({
+          targets: e.obj,
+          scaleX: e.base,
+          duration: 240,
+          ease: 'Back.easeOut',
+          onComplete: finishOne
+        });
+        this.flipTweens.push(tw);
+      }
+    };
+
+    for (const e of entries) {
+      if (!e.obj || !e.obj.scene) {
+        remaining -= 1;
+        continue;
+      }
+      const tw = this.tweens.add({
+        targets: e.obj,
+        scaleX: 0,
+        duration: 140,
+        ease: 'Quad.easeIn',
+        onComplete: () => {
+          remaining -= 1;
+          if (remaining <= 0) swap();
+        }
+      });
+      this.flipTweens.push(tw);
+    }
+    if (remaining <= 0) swap();
+    this.showFlipBanner(newSide);
   }
 
   // ---------- turn timer ----------
