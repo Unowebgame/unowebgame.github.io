@@ -15,7 +15,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload() {
-    registerIcons(this, ['rotate-ccw', 'log-out', 'volume-2', 'volume-x']);
+    registerIcons(this, ['rotate-ccw', 'log-out', 'volume-2', 'volume-x', 'house']);
   }
 
   init(data) {
@@ -61,10 +61,24 @@ export class GameScene extends Phaser.Scene {
     this.unoPulse = null;
     this.sfx = new Sfx(this);
     this.sfxPrev = null;
+    this.leaving = false;
 
+    this.pushGameHistory();
     this.buildScene();
     this.bindInput();
     this.setupMode();
+  }
+
+  // A history entry per screen, so the browser or Android back button returns
+  // to the home screen instead of leaving the page.
+  pushGameHistory() {
+    try {
+      if (!window.history || !window.history.pushState) return;
+      if (window.history.state && window.history.state.screen === 'game') return;
+      window.history.pushState({ screen: 'game' }, '', window.location.href);
+    } catch (err) {
+      /* ignore */
+    }
   }
 
   // ---------- objects ----------
@@ -105,6 +119,14 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.topBtnHit.on('pointerdown', () => this.onTopButton());
+
+    this.homeBg = this.add.graphics().setDepth(42);
+    this.homeIcon = this.add.image(0, 0, 'icon-house').setDepth(43).setScale(0.19);
+    this.homeHit = this.add
+      .rectangle(0, 0, 44, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.homeHit.on('pointerdown', () => this.goHome());
 
     this.muteBg = this.add.graphics().setDepth(42);
     this.muteIcon = this.add
@@ -190,9 +212,24 @@ export class GameScene extends Phaser.Scene {
       depth: 58,
       onClick: () => this.hostStartGame()
     });
+    this.leaveButton = makeButton(this, {
+      width: 160,
+      height: 38,
+      label: 'Leave room',
+      fontSize: 13,
+      fill: 0x0b1f18,
+      fillAlpha: 0.92,
+      textColor: '#ffd7cf',
+      stroke: 0xffffff,
+      strokeAlpha: 0.35,
+      radius: 14,
+      depth: 58,
+      onClick: () => this.goHome()
+    });
 
     // color picker
     this.pickDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.6).setDepth(55).setInteractive();
+    this.pickDim.on('pointerdown', () => this.closeColorPicker());
     this.pickPanel = this.add.graphics().setDepth(56);
     this.pickTitle = this.add
       .text(0, 0, 'Choose a color', { fontFamily: FONT, fontSize: '20px', fontStyle: '800', color: '#fff7e0' })
@@ -249,10 +286,10 @@ export class GameScene extends Phaser.Scene {
       onClick: () => this.again()
     });
     this.lobbyButton = makeButton(this, {
-      width: 170,
+      width: 138,
       height: 42,
       label: 'Back to lobby',
-      fontSize: 14,
+      fontSize: 13,
       fill: 0x0b1f18,
       fillAlpha: 0.92,
       textColor: '#fff7e0',
@@ -260,6 +297,20 @@ export class GameScene extends Phaser.Scene {
       strokeAlpha: 0.4,
       depth: 58,
       onClick: () => this.hostBackToLobby()
+    });
+    this.endHomeButton = makeButton(this, {
+      width: 126,
+      height: 40,
+      label: 'Home',
+      fontSize: 13,
+      fill: 0x0b1f18,
+      fillAlpha: 0.92,
+      textColor: '#fff7e0',
+      stroke: 0xffffff,
+      strokeAlpha: 0.4,
+      radius: 14,
+      depth: 58,
+      onClick: () => this.goHome()
     });
 
     this.lobbyItems = [this.lobbyDim, this.lobbyPanel, this.lobbyTitle, this.lobbyInfo, this.lobbyPlayers];
@@ -283,6 +334,7 @@ export class GameScene extends Phaser.Scene {
       if (this.state && this.state.status === 'over') this.again();
     });
     kb.on('keydown-U', () => this.callUno());
+    kb.on('keydown-ESC', () => this.onBack());
     kb.on('keydown', (event) => {
       if (event.key && event.key.length === 1 && event.key >= '1' && event.key <= '9') {
         this.keyNumber(Number(event.key));
@@ -290,8 +342,11 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.scale.on('resize', this.onResize, this);
+    this.onPopState = () => this.handlePopState();
+    window.addEventListener('popstate', this.onPopState);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
+      window.removeEventListener('popstate', this.onPopState);
       if (this.botTimer) {
         this.botTimer.remove();
         this.botTimer = null;
@@ -541,8 +596,65 @@ export class GameScene extends Phaser.Scene {
       haptic('cardPlay');
       this.startSoloAgain();
     } else {
-      this.leaveToMenu();
+      this.goHome();
     }
+  }
+
+  onBack() {
+    if (this.pickerOpen) {
+      this.closeColorPicker();
+      return;
+    }
+    this.goHome();
+  }
+
+  closeColorPicker() {
+    if (!this.pickerOpen) return;
+    this.pickerOpen = false;
+    this.pendingWildIndex = null;
+    haptic('tick');
+    this.render();
+  }
+
+  handlePopState() {
+    if (this.pickerOpen) {
+      this.closeColorPicker();
+      this.pushGameHistory();
+      return;
+    }
+    this.leaving = false;
+    this.leaveToMenu();
+  }
+
+  // Back to the home screen: steps back through the history entry pushed for
+  // the game screen, falling back to a direct jump when there is none.
+  goHome() {
+    if (this.leaving) return;
+    if (this.pickerOpen) {
+      this.closeColorPicker();
+      return;
+    }
+    this.leaving = true;
+    let backed = false;
+    try {
+      if (window.history && window.history.state && window.history.state.screen === 'game') {
+        window.history.back();
+        backed = true;
+      }
+    } catch (err) {
+      backed = false;
+    }
+    if (!backed) {
+      this.leaving = false;
+      this.leaveToMenu();
+      return;
+    }
+    this.time.delayedCall(300, () => {
+      if (this.leaving) {
+        this.leaving = false;
+        this.leaveToMenu();
+      }
+    });
   }
 
   shareLink() {
@@ -673,6 +785,8 @@ export class GameScene extends Phaser.Scene {
     this.endItems.forEach((item) => item.setVisible(this.endVisible));
     this.playAgainButton.setVisible(this.endVisible && (this.mode === 'solo' || this.mode === 'host'));
     this.lobbyButton.setVisible(this.endVisible && this.mode === 'host');
+    this.leaveButton.setVisible(this.lobbyVisible);
+    this.endHomeButton.setVisible(this.endVisible);
 
     let unoState = 'hidden';
     if (
@@ -703,8 +817,10 @@ export class GameScene extends Phaser.Scene {
     const state = this.state;
     const online = this.mode !== 'solo';
 
-    this.topText.setText(this.mode === 'solo' ? 'Solo' : `Room ${this.code}`);
+    const playingNow = !!(state && state.status === 'playing');
+    this.topText.setText(this.mode === 'solo' ? 'Solo' : playingNow ? '' : `Room ${this.code}`);
     this.topBtnIcon.setTexture(this.mode === 'solo' ? 'icon-rotate-ccw' : 'icon-log-out');
+    this.endHomeButton.setLabel(this.mode === 'solo' ? 'Home' : 'Leave');
 
     if (state && Array.isArray(state.scores) && this.mySeat >= 0) {
       this.myScoreText.setText(`You · ${state.scores[this.mySeat] || 0} pts`);
@@ -892,7 +1008,16 @@ export class GameScene extends Phaser.Scene {
     const pillY = margin + 16;
     this.pillGfx.setPosition(cx, pillY);
     this.pillText.setPosition(cx, pillY);
-    this.topText.setPosition(margin, pillY);
+    const hx = margin + 18;
+    this.homeBg.clear();
+    this.homeBg.setPosition(hx, pillY);
+    this.homeBg.fillStyle(0x0b1f18, 0.85);
+    this.homeBg.fillCircle(0, 0, 18);
+    this.homeBg.lineStyle(1.5, 0xffffff, 0.25);
+    this.homeBg.strokeCircle(0, 0, 18);
+    this.homeIcon.setPosition(hx, pillY);
+    this.homeHit.setPosition(hx, pillY);
+    this.topText.setPosition(margin + 42, pillY);
     const tbX = w - margin - 18;
     this.topBtnBg.clear();
     this.topBtnBg.setPosition(tbX, pillY);
@@ -1083,7 +1208,7 @@ export class GameScene extends Phaser.Scene {
 
     // lobby overlay
     const lw = Math.min(w * 0.9, 380);
-    const lh = Math.min(h * 0.82, 400);
+    const lh = Math.min(h * 0.82, 440);
     const lTop = h / 2 - lh / 2;
     this.lobbyDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
     this.lobbyPanel.clear();
@@ -1094,12 +1219,14 @@ export class GameScene extends Phaser.Scene {
     this.lobbyTitle.setPosition(cx, lTop + 38);
     this.lobbyInfo.setPosition(cx, lTop + 74);
     this.lobbyInfo.setWordWrapWidth(lw - 40);
-    const shareY = lTop + lh - 104;
-    const startY = lTop + lh - 44;
+    const shareY = lTop + lh - 148;
+    const startY = lTop + lh - 88;
+    const leaveY = lTop + lh - 34;
     this.shareButton.setPosition(cx, shareY);
     this.startButton.setPosition(cx, startY);
+    this.leaveButton.setPosition(cx, leaveY);
     const listTop = lTop + 100;
-    const listBottom = this.mode === 'host' ? shareY - 30 : lTop + lh - 26;
+    const listBottom = shareY - 28;
     this.lobbyPlayers.setPosition(cx, (listTop + listBottom) / 2);
 
     // end overlay
@@ -1114,9 +1241,11 @@ export class GameScene extends Phaser.Scene {
     this.endPanel.strokeRoundedRect(cx - ew / 2, eTop, ew, eh, 24);
     this.endTitle.setPosition(cx, eTop + 44);
     this.endSub.setPosition(cx, eTop + 96).setWordWrapWidth(ew - 48);
-    this.endHint.setPosition(cx, eTop + 168).setWordWrapWidth(ew - 48);
-    this.playAgainButton.setPosition(cx, eTop + 252);
-    this.lobbyButton.setPosition(cx, eTop + 306);
+    this.endHint.setPosition(cx, eTop + 164).setWordWrapWidth(ew - 48);
+    this.playAgainButton.setPosition(cx, eTop + 228);
+    const endHost = this.mode === 'host';
+    this.lobbyButton.setPosition(endHost ? cx - 72 : cx, eTop + 290);
+    this.endHomeButton.setPosition(endHost ? cx + 72 : cx, eTop + 290);
   }
 
   // ---------- actions ----------
