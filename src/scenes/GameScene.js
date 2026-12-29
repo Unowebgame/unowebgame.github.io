@@ -2343,6 +2343,7 @@ export class GameScene extends Phaser.Scene {
     haptic('unoCall');
 
     if (this.mode === 'guest') {
+      applyAction(this.state, this.mySeat, { type: 'uno' });
       this.pendingAction = true;
       if (this.pendingTimer) this.pendingTimer.remove();
       this.pendingTimer = this.time.delayedCall(1200, () => {
@@ -2351,6 +2352,7 @@ export class GameScene extends Phaser.Scene {
         this.render();
       });
       if (this.room) this.room.sendAction({ type: 'uno' });
+      this.render();
       return;
     }
 
@@ -2365,6 +2367,9 @@ export class GameScene extends Phaser.Scene {
   sendAction(action) {
     if (!this.canAct()) return;
     if (this.mode === 'guest') {
+      // Play the move on this device straight away so the table answers at
+      // once; the host's next state is the official one and confirms it.
+      const err = applyAction(this.state, this.mySeat, action);
       this.pendingAction = true;
       if (this.pendingTimer) this.pendingTimer.remove();
       this.pendingTimer = this.time.delayedCall(1200, () => {
@@ -2373,7 +2378,13 @@ export class GameScene extends Phaser.Scene {
         this.render();
       });
       if (this.room) this.room.sendAction(action);
+      if (err) {
+        haptic('cardError');
+        this.messageText.setText(err);
+        return;
+      }
       haptic(action.type === 'play' ? 'cardPlay' : 'cardDraw');
+      this.render();
       return;
     }
     const err = applyAction(this.state, this.mySeat, action);
