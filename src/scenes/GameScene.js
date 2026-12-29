@@ -62,6 +62,11 @@ export class GameScene extends Phaser.Scene {
     this.sfx = new Sfx(this);
     this.sfxPrev = null;
     this.leaving = false;
+    this.animPrev = null;
+    this.playAnim = null;
+    this.playFlyer = null;
+    this.playTween = null;
+    this.lastPlayedFrom = null;
 
     this.pushGameHistory();
     this.buildScene();
@@ -692,6 +697,7 @@ export class GameScene extends Phaser.Scene {
     this.updateHud();
     this.relayout();
     this.updateUnoPulse();
+    this.updateAnimations();
 
     const state = this.state;
     const status = state ? state.status : 'none';
@@ -863,7 +869,8 @@ export class GameScene extends Phaser.Scene {
     const playing = !!(state && state.status === 'playing' && Array.isArray(state.discard) && state.discard.length);
     if (playing) {
       const topCode = state.discard[state.discard.length - 1];
-      this.discardImage.setTexture(cardTextureKey(topCode));
+      const shownCode = this.playAnim && this.playAnim.from ? this.playAnim.from : topCode;
+      this.discardImage.setTexture(cardTextureKey(shownCode));
       const myDraw = state.drawn && state.drawn.seat === this.mySeat && state.turn === this.mySeat;
       const myPending = state.pending && state.pending.count > 0 && state.turn === this.mySeat;
       let caption = `Draw · ${state.deck ? state.deck.length : 0}`;
@@ -1282,9 +1289,273 @@ export class GameScene extends Phaser.Scene {
     if (!current || !prev) return;
     if (current.status !== 'playing' || prev.status !== 'playing') return;
     if (current.discard > prev.discard) {
-      this.sfx.snap();
+      // The snap plays when the played card actually lands, in finishPlayAnim().
     } else if (current.deck < prev.deck) {
       this.sfx.swoosh();
+    }
+  }
+
+  // ---------- card animations ----------
+
+  addedHandIndices(prevCodes, curCodes) {
+    const counts = new Map();
+    for (const code of prevCodes) counts.set(code, (counts.get(code) || 0) + 1);
+    const added = [];
+    curCodes.forEach((code, i) => {
+      const n = counts.get(code) || 0;
+      if (n > 0) counts.set(code, n - 1);
+      else added.push(i);
+    });
+    return added;
+  }
+
+  cardTargetForSeat(seat) {
+    const view = this.opponentViews.find((v) => v.index === seat);
+    if (view) return { x: view.card.x, y: view.card.y, scale: view.card.scale };
+    return { x: this.pilePositions.draw.x, y: this.pilePositions.draw.y, scale: this.pileScale };
+  }
+
+  cancelPlayAnim() {
+    if (this.playTween) {
+      this.playTween.stop();
+      this.playTween = null;
+    }
+    if (this.playFlyer) {
+      this.playFlyer.destroy();
+      this.playFlyer = null;
+    }
+    this.playAnim = null;
+  }
+
+  animatePlayedCard(code, actorSeat, oldTopCode) {
+    const target = this.pilePositions.discard;
+    const pileScale = this.pileScale;
+    let from;
+    let faceDown = false;
+    if (actorSeat === this.mySeat && this.lastPlayedFrom) {
+      from = this.lastPlayedFrom;
+    } else if (actorSeat >= 0 && actorSeat !== this.mySeat) {
+      const pos = this.cardTargetForSeat(actorSeat);
+      from = { x: pos.x, y: pos.y, scale: pos.scale * 0.9 };
+      faceDown = true;
+    } else if (this.lastPlayedFrom) {
+      from = this.lastPlayedFrom;
+    } else {
+      from = { x: this.handMetrics.cx, y: this.handMetrics.handY, scale: pileScale * 0.9 };
+    }
+    this.lastPlayedFrom = null;
+
+    this.cancelPlayAnim();
+    this.playAnim = { code, from: oldTopCode };
+    if (oldTopCode) this.discardImage.setTexture(cardTextureKey(oldTopCode));
+
+    const img = this.add
+      .image(from.x, from.y, faceDown ? 'card-back' : cardTextureKey(code))
+      .setDepth(48);
+    const startScale = Math.max(0.12, from.scale * 0.92);
+    img.setScale(startScale);
+    const spin = faceDown ? Phaser.Math.DegToRad(Phaser.Math.Between(-16, 16)) : 0;
+    img.setRotation(spin);
+
+    const sx = from.x;
+    const sy = from.y;
+    const ex = target.x;
+    const ey = target.y;
+    const cxp = (sx + ex) / 2 + (faceDown ? 0 : 14);
+    const cyp = Math.min(sy, ey) - Math.max(34, Math.abs(ey - sy) * 0.35);
+    const proxy = { t: 0 };
+    let revealed = !faceDown;
+
+    this.playFlyer = img;
+    this.playTween = this.tweens.add({
+      targets: proxy,
+      t: 1,
+      duration: 250,
+      ease: 'Cubic.easeIn',
+      onUpdate: () => {
+        const t = proxy.t;
+        const it = 1 - t;
+        img.setPosition(
+          it * it * sx + 2 * it * t * cxp + t * t * ex,
+          it * it * sy + 2 * it * t * cyp + t * t * ey
+        );
+        img.setScale(Phaser.Math.Linear(startScale, pileScale, t));
+        img.setRotation(spin * (1 - t) + Math.sin(t * Math.PI) * (faceDown ? 0.4 : 0.07));
+        if (!revealed && t > 0.42) {
+          revealed = true;
+          img.setTexture(cardTextureKey(code));
+        }
+      },
+      onComplete: () => {
+        if (this.playFlyer === img) {
+          img.destroy();
+          this.playFlyer = null;
+          this.playTween = null;
+          this.finishPlayAnim();
+        }
+      }
+    });
+  }
+
+  finishPlayAnim() {
+    if (!this.playAnim) return;
+    this.playAnim = null;
+    const state = this.state;
+    if (state && Array.isArray(state.discard) && state.discard.length) {
+      this.discardImage.setTexture(cardTextureKey(state.discard[state.discard.length - 1]));
+    }
+    this.sfx.snap();
+    const targetScale = this.pileScale;
+    this.discardImage.setScale(targetScale * 1.15);
+    this.tweens.add({
+      targets: this.discardImage,
+      scale: targetScale,
+      duration: 170,
+      ease: 'Back.easeOut'
+    });
+  }
+
+  animateHandCardIn(img, delay = 0) {
+    if (!img) return;
+    const tx = img.x;
+    const ty = img.y;
+    const ts = img.scale;
+    const tr = img.rotation;
+    const finalAlpha = img.alpha;
+    const drawPos = this.pilePositions.draw;
+    img.setDepth(47);
+    img.setPosition(drawPos.x + Phaser.Math.Between(-5, 5), drawPos.y);
+    img.setRotation(Phaser.Math.DegToRad(Phaser.Math.Between(-24, 24)));
+    img.setScale(Math.max(0.12, this.pileScale * 0.95));
+    img.setAlpha(0.98);
+    this.tweens.add({
+      targets: img,
+      x: tx,
+      y: ty,
+      scale: ts,
+      rotation: tr,
+      delay,
+      duration: 320,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        if (img.active) {
+          img.setDepth(20);
+          img.setAlpha(finalAlpha);
+        }
+      }
+    });
+  }
+
+  animateOpponentDraw(seat, count) {
+    const dest = this.cardTargetForSeat(seat);
+    const drawPos = this.pilePositions.draw;
+    const n = Math.max(1, Math.min(count, 6));
+    for (let i = 0; i < n; i++) {
+      const img = this.add
+        .image(drawPos.x, drawPos.y, 'card-back')
+        .setDepth(47)
+        .setScale(Math.max(0.12, this.pileScale * 0.9));
+      img.setRotation(Phaser.Math.DegToRad(Phaser.Math.Between(-20, 20)));
+      this.tweens.add({
+        targets: img,
+        x: dest.x,
+        y: dest.y,
+        scale: Math.max(0.1, dest.scale * 0.9),
+        rotation: 0,
+        delay: i * 70,
+        duration: 280,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (img.active) img.destroy();
+        }
+      });
+    }
+    const view = this.opponentViews.find((v) => v.index === seat);
+    if (view) {
+      const base = view.card.scale;
+      this.tweens.add({
+        targets: view.card,
+        scale: base * 0.72,
+        delay: (n - 1) * 70 + 190,
+        duration: 90,
+        yoyo: true,
+        ease: 'Sine.easeInOut'
+      });
+    }
+  }
+
+  startDealAnimation() {
+    this.cancelPlayAnim();
+    this.sfx.swoosh();
+    const hand = this.handImages;
+    for (let i = 0; i < hand.length; i++) {
+      this.animateHandCardIn(hand[i], i * 45);
+    }
+    this.opponentViews.forEach((view, i) => {
+      const target = view.card.scale;
+      view.card.setScale(0.001);
+      this.tweens.add({
+        targets: view.card,
+        scale: target,
+        delay: 180 + i * 40,
+        duration: 220,
+        ease: 'Back.easeOut'
+      });
+    });
+    const pileScale = this.pileScale;
+    this.discardImage.setScale(pileScale * 0.4);
+    this.tweens.add({
+      targets: this.discardImage,
+      scale: pileScale,
+      delay: 110,
+      duration: 240,
+      ease: 'Back.easeOut'
+    });
+  }
+
+  // Compares each table state with the one before it to animate what happened:
+  // cards dealt, cards played onto the pile and cards drawn into hands.
+  updateAnimations() {
+    const state = this.state;
+    if (!state || state.status === 'lobby' || !Array.isArray(state.hands) || !Array.isArray(state.discard)) {
+      this.animPrev = null;
+      return;
+    }
+    const cur = {
+      status: state.status,
+      round: state.round || 1,
+      top: state.discard.length ? state.discard[state.discard.length - 1] : null,
+      discardLen: state.discard.length,
+      deckLen: Array.isArray(state.deck) ? state.deck.length : 0,
+      hands: state.hands.map((h) => (Array.isArray(h) ? h.slice() : []))
+    };
+    const prev = this.animPrev;
+    this.animPrev = cur;
+
+    if (!prev) {
+      if (cur.status === 'playing' && cur.discardLen === 1) this.startDealAnimation();
+      return;
+    }
+
+    const newRound = cur.status === 'playing' && (prev.status !== 'playing' || prev.round !== cur.round);
+    if (newRound) {
+      this.startDealAnimation();
+      return;
+    }
+
+    if (cur.discardLen > prev.discardLen && cur.top) {
+      const actor = prev.hands.findIndex((h, i) => (cur.hands[i] || []).length < h.length);
+      this.animatePlayedCard(cur.top, actor, prev.top);
+    }
+
+    for (let i = 0; i < cur.hands.length; i++) {
+      if (i === this.mySeat) {
+        const added = this.addedHandIndices(prev.hands[i] || [], cur.hands[i] || []);
+        added.forEach((idx, k) => this.animateHandCardIn(this.handImages[idx], k * 70));
+      } else {
+        const delta = (cur.hands[i] || []).length - (prev.hands[i] || []).length;
+        if (delta > 0) this.animateOpponentDraw(i, delta);
+      }
     }
   }
 
@@ -1396,6 +1667,8 @@ export class GameScene extends Phaser.Scene {
       );
       return;
     }
+    const imgFly = this.handImages[index];
+    if (imgFly) this.lastPlayedFrom = { x: imgFly.x, y: imgFly.y, scale: imgFly.scale };
     if (code.startsWith('w:')) {
       this.pendingWildIndex = index;
       this.pickerOpen = true;
@@ -1410,6 +1683,8 @@ export class GameScene extends Phaser.Scene {
   chooseColor(color) {
     if (!this.pickerOpen || this.pendingWildIndex === null) return;
     const index = this.pendingWildIndex;
+    const img = this.handImages[index];
+    if (img) this.lastPlayedFrom = { x: img.x, y: img.y, scale: img.scale };
     this.pickerOpen = false;
     this.pendingWildIndex = null;
     this.sendAction({ type: 'play', index, color });
