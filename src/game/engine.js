@@ -111,6 +111,9 @@ export function createGame(seats, previous, gameMode) {
     doubt: null,
     doubtSeq: 0,
     rematch: [],
+    roundHistory: carry && Array.isArray(previous.roundHistory)
+      ? previous.roundHistory.map((row) => (Array.isArray(row) ? row.slice() : []))
+      : [],
     scores: seats.map((s, i) => (carry ? previous.scores[i] || 0 : 0)),
     round,
     matchTarget,
@@ -191,6 +194,10 @@ function scoreRound(state, winner) {
   }
   state.scores[winner] = (state.scores[winner] || 0) + points;
   state.roundPoints = points;
+  if (!Array.isArray(state.roundHistory)) state.roundHistory = [];
+  const row = state.seats.map(() => 0);
+  row[winner] = points;
+  state.roundHistory.push(row);
   if (state.scores[winner] >= matchTargetOf(state)) state.matchWinner = winner;
   return points;
 }

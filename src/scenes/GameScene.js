@@ -497,6 +497,20 @@ export class GameScene extends Phaser.Scene {
       depth: 58,
       onClick: () => this.again()
     });
+    this.scoreButton = makeButton(this, {
+      width: 164,
+      height: 40,
+      label: 'Scoreboard',
+      fontSize: 13,
+      fill: 0x0b1f18,
+      fillAlpha: 0.92,
+      textColor: '#fff7e0',
+      stroke: 0xf2c11b,
+      strokeAlpha: 0.6,
+      radius: 14,
+      depth: 58,
+      onClick: () => this.openScoreboard()
+    });
     this.lobbyButton = makeButton(this, {
       width: 138,
       height: 42,
@@ -528,6 +542,39 @@ export class GameScene extends Phaser.Scene {
     this.lobbyItems = [this.lobbyDim, this.lobbyPanel, this.lobbyTitle, this.lobbyInfo, this.lobbyPlayers];
     this.pickerItems = [this.pickDim, this.pickPanel, this.pickTitle, this.pickHint, ...this.colorButtons];
     this.endItems = [this.endDim, this.endPanel, this.endTitle, this.endSub, this.endHint];
+
+    // scoreboard overlay (full screen)
+    this.scoreDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.9).setDepth(61).setInteractive();
+    this.scoreDim.on('pointerdown', () => this.closeScoreboard());
+    this.scorePanel = this.add.graphics().setDepth(62);
+    this.scoreGfx = this.add.graphics().setDepth(63);
+    this.scoreTitle = this.add
+      .text(0, 0, 'Scores', {
+        fontFamily: FONT,
+        fontSize: '30px',
+        fontStyle: '800',
+        color: '#ffd54a'
+      })
+      .setOrigin(0.5)
+      .setDepth(65);
+    this.scoreTarget = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: '700', color: '#9fb3c2' })
+      .setOrigin(1, 0.5)
+      .setDepth(65);
+    this.scoreCloseButton = makeButton(this, {
+      width: 170,
+      height: 46,
+      label: 'Close',
+      fontSize: 16,
+      depth: 66,
+      onClick: () => this.closeScoreboard()
+    });
+    this.scoreItems = [this.scoreDim, this.scorePanel, this.scoreGfx, this.scoreTitle, this.scoreTarget];
+    this.scoreTexts = [];
+    this.scoreVisible = false;
+    [...this.scoreItems, this.scoreCloseButton.bg, this.scoreCloseButton.text, this.scoreCloseButton.hit].forEach(
+      (item) => item.setVisible(false)
+    );
   }
 
   bindInput() {
@@ -709,6 +756,7 @@ export class GameScene extends Phaser.Scene {
       drawn: null,
       winner: null,
       rematch: [],
+      roundHistory: [],
       log: ''
     };
     this.mySeat = seats.findIndex((s) => s.id === this.myId);
@@ -1035,11 +1083,29 @@ export class GameScene extends Phaser.Scene {
   }
 
   onBack() {
+    if (this.scoreVisible) {
+      this.closeScoreboard();
+      return;
+    }
     if (this.pickerOpen) {
       this.closeColorPicker();
       return;
     }
     this.goHome();
+  }
+
+  openScoreboard() {
+    if (!this.state || this.scoreVisible) return;
+    this.scoreVisible = true;
+    haptic('tick');
+    this.render();
+  }
+
+  closeScoreboard() {
+    if (!this.scoreVisible) return;
+    this.scoreVisible = false;
+    haptic('tick');
+    this.render();
   }
 
   closeColorPicker() {
@@ -1223,6 +1289,8 @@ export class GameScene extends Phaser.Scene {
     this.pickerVisible = this.pickerOpen && !this.lobbyVisible;
     this.endVisible = !!(state && state.status === 'over') && !this.lobbyVisible;
 
+    const endItemsVisible = this.endVisible;
+    this.scoreButton.setVisible(endItemsVisible);
     this.lobbyItems.forEach((item) => item.setVisible(this.lobbyVisible));
     const lobbyReal = this.lobbyVisible && !!state && state.status === 'lobby';
     this.shareButton.setVisible(lobbyReal);
@@ -1537,6 +1605,146 @@ export class GameScene extends Phaser.Scene {
       pileH + 16,
       pileW * 0.22
     );
+  }
+
+  // ---------- scoreboard ----------
+
+  clearScoreTexts() {
+    for (const t of this.scoreTexts) t.destroy();
+    this.scoreTexts = [];
+  }
+
+  addScoreText(x, y, label, style) {
+    const t = this.add
+      .text(x, y, label, Object.assign({ fontFamily: FONT }, style))
+      .setOrigin(0.5)
+      .setDepth(65);
+    this.scoreTexts.push(t);
+    return t;
+  }
+
+  // Full-screen round-by-round scoreboard: a column per player (the current
+  // player's column in gold), a numbered row per finished round and a bold
+  // gold total row.
+  updateScoreboard() {
+    const show = this.scoreVisible;
+    this.scoreItems.forEach((item) => item.setVisible(show));
+    this.scoreCloseButton.setVisible(show);
+    if (this.scoreDim.input) this.scoreDim.input.enabled = show;
+    if (!show) {
+      if (this.scoreTexts.length) this.clearScoreTexts();
+      return;
+    }
+    const w = this.scale.gameSize.width;
+    const h = this.scale.gameSize.height;
+    const cx = w / 2;
+    this.clearScoreTexts();
+    this.scoreDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
+
+    const g = this.scoreGfx;
+    g.clear();
+    this.scorePanel.clear();
+    this.scorePanel.fillStyle(0x0c2a20, 1);
+    this.scorePanel.fillRect(0, 0, w, h);
+    this.scorePanel.fillStyle(0x104730, 0.6);
+    this.scorePanel.fillEllipse(cx, h * 0.52, w * 1.5, h * 1.05);
+
+    const state = this.state;
+    this.scoreTitle.setPosition(cx, 40);
+    this.scoreTarget.setText(state ? `First to ${matchTargetOf(state)}` : '');
+    this.scoreTarget.setPosition(w - 14, 26);
+    this.scoreCloseButton.setPosition(cx, h - 44);
+    if (!state || !Array.isArray(state.seats)) return;
+
+    const seats = state.seats;
+    const history = Array.isArray(state.roundHistory) ? state.roundHistory : [];
+    const scores = Array.isArray(state.scores) ? state.scores : [];
+    const tableTop = 78;
+    const tableBottom = h - 84;
+    const tableW = Math.min(w - 24, 560);
+    const left = cx - tableW / 2;
+    const labelW = 54;
+    const colW = (tableW - labelW) / Math.max(1, seats.length);
+    const headerH = 30;
+    const totalH = 34;
+    const rounds = history.length;
+    const rowArea = tableBottom - tableTop - headerH - totalH;
+    const rowH = rounds > 0 ? Math.min(34, Math.max(13, rowArea / rounds)) : 24;
+    const headerY = tableTop + headerH / 2;
+    const bodyTop = tableTop + headerH;
+    const totalY = tableBottom - totalH / 2;
+    const tableH = headerH + rounds * rowH + totalH;
+
+    g.fillStyle(0x0b1f18, 0.75);
+    g.fillRoundedRect(left - 6, tableTop - 6, tableW + 12, tableH + 12, 16);
+    g.lineStyle(1.5, 0xffffff, 0.18);
+    g.strokeRoundedRect(left - 6, tableTop - 6, tableW + 12, tableH + 12, 16);
+
+    const myCol = this.mySeat >= 0 && this.mySeat < seats.length ? this.mySeat : -1;
+    if (myCol >= 0) {
+      g.fillStyle(0xf2c11b, 0.1);
+      g.fillRect(left + labelW + myCol * colW, tableTop - 6, colW, tableH + 12);
+    }
+
+    g.lineStyle(1, 0xffffff, 0.14);
+    g.lineBetween(left, bodyTop, left + tableW, bodyTop);
+    for (let r = 1; r < rounds; r++) {
+      g.lineStyle(1, 0xffffff, 0.07);
+      g.lineBetween(left, bodyTop + r * rowH, left + tableW, bodyTop + r * rowH);
+    }
+    g.lineStyle(1.5, 0xf2c11b, 0.55);
+    g.lineBetween(left, tableBottom - totalH, left + tableW, tableBottom - totalH);
+
+    const headerFs = colW < 48 ? 9 : colW < 70 ? 11 : 13;
+    seats.forEach((seat, i) => {
+      const x = left + labelW + (i + 0.5) * colW;
+      const isMe = i === myCol;
+      const maxChars = Math.max(3, Math.floor((colW - 4) / (headerFs * 0.62)));
+      const name = seat.name.length > maxChars ? `${seat.name.slice(0, maxChars - 1)}…` : seat.name;
+      this.addScoreText(x, headerY, name, {
+        fontSize: `${headerFs}px`,
+        fontStyle: '800',
+        color: isMe ? '#ffd54a' : seat.left ? '#7e9488' : '#dff0e6'
+      });
+      this.addScoreText(x, totalY, String(scores[i] || 0), {
+        fontSize: '15px',
+        fontStyle: '800',
+        color: isMe ? '#ffd54a' : '#f2c11b'
+      });
+      history.forEach((row, r) => {
+        const pts = row && typeof row[i] === 'number' ? row[i] : 0;
+        this.addScoreText(x, bodyTop + (r + 0.5) * rowH, String(pts), {
+          fontSize: `${Math.max(9, Math.min(13, rowH - 10))}px`,
+          fontStyle: pts > 0 ? '800' : '600',
+          color: pts > 0 ? '#fff7e0' : '#5d7a6b'
+        });
+      });
+    });
+
+    this.addScoreText(left + labelW / 2, headerY, 'Round', {
+      fontSize: '10px',
+      fontStyle: '700',
+      color: '#9fb3c2'
+    });
+    this.addScoreText(left + labelW / 2, totalY, 'Total', {
+      fontSize: '12px',
+      fontStyle: '800',
+      color: '#ffd54a'
+    });
+    history.forEach((row, r) => {
+      this.addScoreText(left + labelW / 2, bodyTop + (r + 0.5) * rowH, String(r + 1), {
+        fontSize: `${Math.max(9, Math.min(12, rowH - 12))}px`,
+        fontStyle: '700',
+        color: '#9fb3c2'
+      });
+    });
+    if (rounds === 0) {
+      this.addScoreText(cx, bodyTop + 24, 'No rounds finished yet.', {
+        fontSize: '13px',
+        fontStyle: '600',
+        color: '#9fb3c2'
+      });
+    }
   }
 
   relayout(size = this.scale.gameSize) {
@@ -1884,7 +2092,7 @@ export class GameScene extends Phaser.Scene {
 
     // end overlay
     const ew = Math.min(w * 0.9, 360);
-    const eh = 344;
+    const eh = 398;
     const eTop = h / 2 - eh / 2;
     this.endDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
     this.endPanel.clear();
@@ -1895,10 +2103,12 @@ export class GameScene extends Phaser.Scene {
     this.endTitle.setPosition(cx, eTop + 44);
     this.endSub.setPosition(cx, eTop + 96).setWordWrapWidth(ew - 48);
     this.endHint.setPosition(cx, eTop + 164).setWordWrapWidth(ew - 48);
-    this.playAgainButton.setPosition(cx, eTop + 228);
+    this.playAgainButton.setPosition(cx, eTop + 226);
+    this.scoreButton.setPosition(cx, eTop + 286);
     const endHost = this.mode === 'host';
-    this.lobbyButton.setPosition(endHost ? cx - 72 : cx, eTop + 290);
-    this.endHomeButton.setPosition(endHost ? cx + 72 : cx, eTop + 290);
+    this.lobbyButton.setPosition(endHost ? cx - 78 : cx, eTop + 346);
+    this.endHomeButton.setPosition(endHost ? cx + 64 : cx, eTop + 346);
+    this.updateScoreboard();
   }
 
   // ---------- actions ----------
@@ -2786,6 +2996,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   keyPrimary() {
+    if (this.scoreVisible) return;
     if (this.lobbyVisible) {
       if (this.mode === 'host' && this.state && this.state.status === 'lobby') this.hostStartGame();
       return;
