@@ -1,5 +1,5 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
-import { createGame, applyAction, aiAction, isPlayable } from '../game/engine.js';
+import { createGame, applyAction, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
 import { Sfx } from '../audio/sfx.js';
@@ -127,6 +127,11 @@ export class GameScene extends Phaser.Scene {
       .setDepth(44)
       .setInteractive({ useHandCursor: true });
     this.unoHit.on('pointerdown', () => this.callUno());
+
+    this.myScoreText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '13px', fontStyle: '800', color: '#ffd54a' })
+      .setOrigin(0, 0.5)
+      .setDepth(42);
 
     this.messageText = this.add
       .text(0, 0, '', {
@@ -481,7 +486,8 @@ export class GameScene extends Phaser.Scene {
     if (this.mode !== 'host' || !this.state) return;
     const seats = this.state.seats || [];
     if (seats.length < 2) return;
-    this.state = createGame(seats.map((s) => ({ id: s.id, name: s.name })));
+    const previous = this.state;
+    this.state = createGame(seats.map((s) => ({ id: s.id, name: s.name })), previous);
     this.mySeat = this.state.seats.findIndex((s) => s.id === this.myId);
     this.selectedIndex = 0;
     this.pickerOpen = false;
@@ -497,10 +503,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   startSoloAgain() {
+    const previous = this.state;
     const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
       ? this.state.seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot }))
       : [{ id: 'me', name: 'You' }, { id: 'bot', name: 'Bot', bot: true }];
-    this.state = createGame(seats);
+    this.state = createGame(seats, previous);
     this.mySeat = 0;
     this.selectedIndex = 0;
     this.pickerOpen = false;
@@ -598,6 +605,7 @@ export class GameScene extends Phaser.Scene {
     for (const view of this.opponentViews) {
       view.name.destroy();
       view.count.destroy();
+      view.score.destroy();
       view.card.destroy();
     }
     this.opponentViews = [];
@@ -620,21 +628,22 @@ export class GameScene extends Phaser.Scene {
 
     state.seats.forEach((seat, index) => {
       if (index === this.mySeat) return;
+      const cards = (state.hands[index] || []).length;
+      const score = Array.isArray(state.scores) && state.scores[index] ? state.scores[index] : 0;
       const name = this.add
         .text(0, 0, seat.name, { fontFamily: FONT, fontSize: '11px', fontStyle: '700', color: '#dff0e6' })
         .setOrigin(0.5)
         .setDepth(45);
       const count = this.add
-        .text(0, 0, String((state.hands[index] || []).length), {
-          fontFamily: FONT,
-          fontSize: '12px',
-          fontStyle: '800',
-          color: '#ffd54a'
-        })
+        .text(0, 0, `${cards} cards`, { fontFamily: FONT, fontSize: '10px', fontStyle: '700', color: '#dff0e6' })
+        .setOrigin(0.5)
+        .setDepth(46);
+      const scoreText = this.add
+        .text(0, 0, `${score} pts`, { fontFamily: FONT, fontSize: '10px', fontStyle: '800', color: '#ffd54a' })
         .setOrigin(0.5)
         .setDepth(46);
       const card = this.add.image(0, 0, 'card-back').setDepth(44);
-      this.opponentViews.push({ name, count, card, index });
+      this.opponentViews.push({ name, count, score: scoreText, card, index });
     });
   }
 
@@ -682,6 +691,9 @@ export class GameScene extends Phaser.Scene {
     }
     this.unoState = unoState;
 
+    const showMyScore = !!(state && state.status !== 'lobby' && !this.lobbyVisible && this.mySeat >= 0);
+    this.myScoreText.setVisible(showMyScore);
+
     [this.lobbyDim, this.pickDim, this.endDim].forEach((dim) => {
       if (dim.input) dim.input.enabled = dim.visible;
     });
@@ -693,6 +705,12 @@ export class GameScene extends Phaser.Scene {
 
     this.topText.setText(this.mode === 'solo' ? 'Solo' : `Room ${this.code}`);
     this.topBtnIcon.setTexture(this.mode === 'solo' ? 'icon-rotate-ccw' : 'icon-log-out');
+
+    if (state && Array.isArray(state.scores) && this.mySeat >= 0) {
+      this.myScoreText.setText(`You · ${state.scores[this.mySeat] || 0} pts`);
+    } else {
+      this.myScoreText.setText('');
+    }
 
     let label = '';
     let color = '#ffd54a';
@@ -796,16 +814,39 @@ export class GameScene extends Phaser.Scene {
     if (this.endVisible && state) {
       const won = state.winner === this.mySeat;
       const winnerSeat = state.seats[state.winner];
-      this.endTitle
-        .setText(won ? 'You win!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins`)
-        .setColor(won ? '#ffd54a' : '#ff9b8a');
-      this.endSub.setText(won ? 'You emptied your hand first.' : 'Better luck next round.');
-      if (this.mode === 'guest') {
-        this.endHint.setText('Waiting for the host to start another round…');
-      } else if (this.mode === 'host') {
-        this.endHint.setText('Play again, or go back to the lobby to let new players join.');
+      const matchOver = state.matchWinner !== null && state.matchWinner !== undefined;
+      const scores = state.scores || [];
+      const scoreLine = state.seats.map((s, i) => `${s.name} ${scores[i] || 0}`).join(' · ');
+      const pts = state.roundPoints || 0;
+      if (matchOver) {
+        const matchSeat = state.seats[state.matchWinner];
+        const iWonMatch = state.matchWinner === this.mySeat;
+        this.endTitle
+          .setText(iWonMatch ? 'You win the match!' : `${matchSeat ? matchSeat.name : 'Someone'} wins the match!`)
+          .setColor(iWonMatch ? '#ffd54a' : '#ff9b8a');
+        this.endSub.setText(`Final score — ${scoreLine}`);
+        this.playAgainButton.setLabel('New match');
       } else {
-        this.endHint.setText('');
+        this.endTitle
+          .setText(won ? 'You win the round!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins the round`)
+          .setColor(won ? '#ffd54a' : '#ff9b8a');
+        this.endSub.setText(`+${pts} points — ${scoreLine}`);
+        this.playAgainButton.setLabel('Next round');
+      }
+      if (this.mode === 'guest') {
+        this.endHint.setText(
+          matchOver ? 'Waiting for the host to start a new match…' : 'Waiting for the host to start the next round…'
+        );
+      } else if (this.mode === 'host') {
+        this.endHint.setText(
+          matchOver
+            ? 'Start a new match, or go back to the lobby for new players.'
+            : `Next round keeps these scores. First to ${MATCH_TARGET} wins.`
+        );
+      } else {
+        this.endHint.setText(
+          matchOver ? 'Start a new match to reset the scores.' : `Next round keeps these scores. First to ${MATCH_TARGET} wins.`
+        );
       }
     }
 
@@ -912,8 +953,9 @@ export class GameScene extends Phaser.Scene {
         const miniH = Math.min(chipH - 22, 30);
         view.card.setPosition(x + 18, y + chipH / 2).setScale(miniH / CARD_TEXTURE_H);
         const textX = x + 32 + (chipW - 38) / 2;
-        view.name.setPosition(textX, y + chipH / 2 - 8);
-        view.count.setPosition(textX, y + chipH / 2 + 8);
+        view.name.setPosition(textX, y + chipH / 2 - 14);
+        view.count.setPosition(textX, y + chipH / 2);
+        view.score.setPosition(textX, y + chipH / 2 + 13);
       });
     }
     const gridBottom = opps.length > 0 ? gridTop + rows * chipH + (rows - 1) * chipGap : pillY + 12;
@@ -965,7 +1007,7 @@ export class GameScene extends Phaser.Scene {
 
     // message
     let msgY = (cy + pileH / 2 + handTop) / 2 + 4;
-    msgY = Math.max(cy + pileH / 2 + 26, Math.min(msgY, handTop - 26));
+    msgY = Math.max(cy + pileH / 2 + 26, Math.min(msgY, handTop - 52));
     this.messageText.setPosition(cx, msgY);
     this.messageText.setWordWrapWidth(Math.min(w - margin * 2, 400));
 
@@ -990,6 +1032,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     // UNO call button
+    this.myScoreText.setPosition(margin, handTop - 26);
     const unoShown = this.unoState !== 'hidden';
     if (unoShown) {
       const ux = w - margin - 76;
@@ -1061,7 +1104,7 @@ export class GameScene extends Phaser.Scene {
 
     // end overlay
     const ew = Math.min(w * 0.9, 360);
-    const eh = 300;
+    const eh = 344;
     const eTop = h / 2 - eh / 2;
     this.endDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
     this.endPanel.clear();
@@ -1070,10 +1113,10 @@ export class GameScene extends Phaser.Scene {
     this.endPanel.lineStyle(2, 0xffffff, 0.16);
     this.endPanel.strokeRoundedRect(cx - ew / 2, eTop, ew, eh, 24);
     this.endTitle.setPosition(cx, eTop + 44);
-    this.endSub.setPosition(cx, eTop + 88).setWordWrapWidth(ew - 48);
-    this.endHint.setPosition(cx, eTop + 128).setWordWrapWidth(ew - 48);
-    this.playAgainButton.setPosition(cx, eTop + 178);
-    this.lobbyButton.setPosition(cx, eTop + 238);
+    this.endSub.setPosition(cx, eTop + 96).setWordWrapWidth(ew - 48);
+    this.endHint.setPosition(cx, eTop + 168).setWordWrapWidth(ew - 48);
+    this.playAgainButton.setPosition(cx, eTop + 252);
+    this.lobbyButton.setPosition(cx, eTop + 306);
   }
 
   // ---------- actions ----------

@@ -41,7 +41,7 @@ function drawCards(state, seat, count) {
   return drawn;
 }
 
-export function createGame(seats) {
+export function createGame(seats, previous) {
   const deck = shuffle(createDeck());
   const hands = seats.map(() => []);
   for (let i = 0; i < 7; i++) {
@@ -52,6 +52,10 @@ export function createGame(seats) {
     deck.unshift(top);
     top = deck.pop();
   }
+  const sameSeats = !!previous && Array.isArray(previous.scores) && previous.scores.length === seats.length;
+  const matchDone = !!previous && previous.matchWinner !== null && previous.matchWinner !== undefined;
+  const carry = sameSeats && !matchDone;
+  const round = carry ? (previous.round || 1) + 1 : 1;
   return {
     rev: 1,
     host: '',
@@ -66,9 +70,15 @@ export function createGame(seats) {
     drawn: null,
     called: seats.map(() => false),
     pending: null,
+    scores: seats.map((s, i) => (carry ? previous.scores[i] || 0 : 0)),
+    round,
+    roundPoints: 0,
+    matchWinner: null,
     status: 'playing',
     winner: null,
-    log: 'Game started — match the color or the number.',
+    log: carry
+      ? `Round ${round} — first to ${MATCH_TARGET} points wins the match.`
+      : 'Game started — match the color or the number.',
     updated: Date.now()
   };
 }
@@ -93,6 +103,47 @@ export function isPlayable(state, code) {
   }
   const top = state.discard.length ? state.discard[state.discard.length - 1] : null;
   return canPlayCard(code, top, state.color);
+}
+
+export const MATCH_TARGET = 500;
+
+export function handPoints(cards) {
+  let total = 0;
+  for (const code of cards || []) {
+    const card = parseCard(code);
+    if (card.type === 'number') total += card.value;
+    else if (card.type === 'wild' || card.type === 'wild4') total += 50;
+    else total += 20;
+  }
+  return total;
+}
+
+function scoreRound(state, winner) {
+  if (!Array.isArray(state.scores) || state.scores.length !== state.seats.length) {
+    state.scores = state.seats.map(() => 0);
+  }
+  let points = 0;
+  for (let i = 0; i < state.seats.length; i++) {
+    if (i !== winner) points += handPoints(state.hands[i]);
+  }
+  state.scores[winner] = (state.scores[winner] || 0) + points;
+  state.roundPoints = points;
+  if (state.scores[winner] >= MATCH_TARGET) state.matchWinner = winner;
+  return points;
+}
+
+function endRound(state, seat, code) {
+  const name = state.seats[seat].name;
+  state.status = 'over';
+  state.winner = seat;
+  const points = scoreRound(state, seat);
+  if (state.matchWinner === seat) {
+    state.log = `${name} played ${describeCard(code)} and won the round for ${points} points — reaching ${MATCH_TARGET}!`;
+  } else {
+    state.log = `${name} played ${describeCard(code)} and won the round! +${points} points.`;
+  }
+  state.updated = Date.now();
+  return null;
 }
 
 // Applies one action for a seat, mutating the state. Returns null on success
@@ -142,21 +193,13 @@ export function applyAction(state, seat, action) {
     if (hand.length === 0) {
       if (state.called[seat]) {
         state.called[seat] = false;
-        state.status = 'over';
-        state.winner = seat;
-        state.log = `${name} played ${describeCard(code)} and won!`;
-        state.updated = Date.now();
-        return null;
+        return endRound(state, seat, code);
       }
       // Forgetting to call UNO is caught by the opponent: two penalty cards,
       // and the round goes on.
       const penalty = drawCards(state, seat, 2);
       if (penalty === 0) {
-        state.status = 'over';
-        state.winner = seat;
-        state.log = `${name} played ${describeCard(code)} and won!`;
-        state.updated = Date.now();
-        return null;
+        return endRound(state, seat, code);
       }
       forgotUno = true;
     }
