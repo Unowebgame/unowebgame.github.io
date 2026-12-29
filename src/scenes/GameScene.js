@@ -511,7 +511,13 @@ export class GameScene extends Phaser.Scene {
   }
 
   shareLink() {
-    const link = `${window.location.origin}${window.location.pathname}?room=${this.code}`;
+    // Inside FreeMilk's private preview only this device can open the page, so
+    // invite links point at the public GitHub Pages copy instead.
+    const preview = /--preview\.freemilk\.app$/i.test(window.location.hostname);
+    const base = preview
+      ? 'https://shantanumanna108-dot.github.io/uno/'
+      : `${window.location.origin}${window.location.pathname}`;
+    const link = `${base}?room=${this.code}`;
     if (navigator.share) {
       try {
         navigator.share({
