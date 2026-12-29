@@ -1,0 +1,224 @@
+// The game rules as a plain data state, so one authoritative copy can be
+// rendered locally (solo) or shared over a room (multiplayer).
+//
+// state = {
+//   rev, host, code,
+//   seats: [{ id, name, bot? }],
+//   hands: [[cardCode, ...], ...],
+//   deck: [cardCode, ...],
+//   discard: [cardCode, ...],
+//   color, turn, dir, drawn: { seat, code } | null,
+//   status: 'playing' | 'over', winner, log, updated
+// }
+
+import { COLORS, createDeck, shuffle, canPlayCard, parseCard, describeCard } from './deck.js';
+
+function stepTurn(state, from) {
+  const n = state.seats.length;
+  return (from + state.dir + n * 4) % n;
+}
+
+function drawFromDeck(state) {
+  if (state.deck.length === 0) {
+    if (state.discard.length <= 1) return null;
+    const top = state.discard.pop();
+    const recycle = state.discard;
+    state.discard = [top];
+    shuffle(recycle);
+    state.deck = recycle;
+  }
+  return state.deck.pop() || null;
+}
+
+function drawCards(state, seat, count) {
+  let drawn = 0;
+  for (let i = 0; i < count; i++) {
+    const code = drawFromDeck(state);
+    if (!code) break;
+    state.hands[seat].push(code);
+    drawn += 1;
+  }
+  return drawn;
+}
+
+export function createGame(seats) {
+  const deck = shuffle(createDeck());
+  const hands = seats.map(() => []);
+  for (let i = 0; i < 7; i++) {
+    for (let s = 0; s < seats.length; s++) hands[s].push(deck.pop());
+  }
+  let top = deck.pop();
+  while (parseCard(top).type !== 'number') {
+    deck.unshift(top);
+    top = deck.pop();
+  }
+  return {
+    rev: 1,
+    host: '',
+    code: '',
+    seats: seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot })),
+    hands,
+    deck,
+    discard: [top],
+    color: parseCard(top).color,
+    turn: 0,
+    dir: 1,
+    drawn: null,
+    status: 'playing',
+    winner: null,
+    log: 'Game started — match the color or the number.',
+    updated: Date.now()
+  };
+}
+
+// Applies one action for a seat, mutating the state. Returns null on success
+// or a short reason string on failure.
+export function applyAction(state, seat, action) {
+  if (!state || state.status !== 'playing') return 'The game has ended.';
+  const n = state.seats.length;
+  if (seat !== state.turn) return 'It is not your turn.';
+  if (!action || typeof action.type !== 'string') return 'Unknown action.';
+  const hand = state.hands[seat];
+  const name = state.seats[seat].name;
+  const top = state.discard[state.discard.length - 1];
+
+  if (action.type === 'play') {
+    const index = action.index;
+    if (typeof index !== 'number' || index < 0 || index >= hand.length) return 'No such card.';
+    const code = hand[index];
+    if (!canPlayCard(code, top, state.color)) return 'That card does not match.';
+    const card = parseCard(code);
+    if (card.color === 'wild' && !COLORS.includes(action.color)) return 'Pick a color.';
+
+    const newColor = card.color === 'wild' ? action.color : card.color;
+    hand.splice(index, 1);
+    state.discard.push(code);
+    state.color = newColor;
+    state.drawn = null;
+
+    if (hand.length === 0) {
+      state.status = 'over';
+      state.winner = seat;
+      state.log = `${name} played ${describeCard(code)} and won!`;
+      state.updated = Date.now();
+      return null;
+    }
+
+    let skip = false;
+    let drawCount = 0;
+    if (card.type === 'skip') skip = true;
+    if (card.type === 'reverse') {
+      if (n === 2) skip = true;
+      else state.dir *= -1;
+    }
+    if (card.type === 'draw2') {
+      skip = true;
+      drawCount = 2;
+    }
+    if (card.type === 'wild4') {
+      skip = true;
+      drawCount = 4;
+    }
+
+    let next = stepTurn(state, state.turn);
+    const notes = [`${name} played ${describeCard(code)}.`];
+    if (card.type === 'wild' || card.type === 'wild4') {
+      notes.push(`Color is now ${newColor}.`);
+    }
+    if (drawCount > 0) {
+      const drawn = drawCards(state, next, drawCount);
+      notes.push(`${state.seats[next].name} draws ${drawn}${skip ? ' and is skipped' : ''}.`);
+    }
+    if (skip) {
+      if (drawCount === 0) notes.push(`${state.seats[next].name} is skipped.`);
+      next = stepTurn(state, next);
+    }
+    if (card.type === 'reverse' && n > 2) notes.push('Direction reversed.');
+    state.turn = next;
+    state.log = notes.join(' ');
+    state.updated = Date.now();
+    return null;
+  }
+
+  if (action.type === 'draw') {
+    if (state.drawn && state.drawn.seat === seat) return 'You already drew — play it or pass.';
+    const code = drawFromDeck(state);
+    if (!code) {
+      state.turn = stepTurn(state, state.turn);
+      state.log = 'The deck is empty.';
+      state.updated = Date.now();
+      return null;
+    }
+    hand.push(code);
+    if (canPlayCard(code, top, state.color)) {
+      state.drawn = { seat, code };
+      state.log = `${name} drew a playable card.`;
+    } else {
+      state.turn = stepTurn(state, state.turn);
+      state.log = `${name} drew a card.`;
+    }
+    state.updated = Date.now();
+    return null;
+  }
+
+  if (action.type === 'pass') {
+    if (!state.drawn || state.drawn.seat !== seat) return 'You have not drawn a playable card.';
+    state.drawn = null;
+    state.turn = stepTurn(state, state.turn);
+    state.log = `${name} passed.`;
+    state.updated = Date.now();
+    return null;
+  }
+
+  return 'Unknown action.';
+}
+
+function bestColor(state, seat) {
+  const counts = { red: 0, yellow: 0, green: 0, blue: 0 };
+  for (const code of state.hands[seat]) {
+    const card = parseCard(code);
+    if (card.color !== 'wild') counts[card.color] += 1;
+  }
+  let best = COLORS[0];
+  for (const color of COLORS) {
+    if (counts[color] > counts[best]) best = color;
+  }
+  return best;
+}
+
+function playActionFor(state, seat, index) {
+  const code = state.hands[seat][index];
+  const action = { type: 'play', index };
+  if (code && code.startsWith('w:')) action.color = bestColor(state, seat);
+  return action;
+}
+
+// A simple heuristic opponent: play a drawn card if it can, otherwise draw,
+// and prefer action cards and high numbers over low ones.
+export function aiAction(state, seat) {
+  const hand = state.hands[seat];
+  if (!hand || hand.length === 0) return { type: 'draw' };
+  if (state.drawn && state.drawn.seat === seat) {
+    const idx = hand.lastIndexOf(state.drawn.code);
+    if (idx >= 0) return playActionFor(state, seat, idx);
+    return { type: 'pass' };
+  }
+  const top = state.discard[state.discard.length - 1];
+  let best = -1;
+  let bestScore = -1;
+  for (let i = 0; i < hand.length; i++) {
+    if (!canPlayCard(hand[i], top, state.color)) continue;
+    const card = parseCard(hand[i]);
+    let score;
+    if (card.type === 'draw2') score = 5;
+    else if (card.type === 'skip' || card.type === 'reverse') score = 4;
+    else if (card.color === 'wild') score = 3;
+    else score = 2 + card.value / 10;
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  if (best < 0) return { type: 'draw' };
+  return playActionFor(state, seat, best);
+}

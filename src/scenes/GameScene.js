@@ -1,0 +1,1143 @@
+import { COLORS, COLOR_INT, canPlayCard, cardTextureKey } from '../game/deck.js';
+import { createGame, applyAction, aiAction } from '../game/engine.js';
+import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
+import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
+import { haptic } from '../haptics.js';
+import { registerIcons } from '../icons.js';
+import { makeButton } from '../ui/button.js';
+
+const FONT = '-apple-system, system-ui, sans-serif';
+
+export class GameScene extends Phaser.Scene {
+  constructor() {
+    super('Game');
+  }
+
+  preload() {
+    registerIcons(this, ['rotate-ccw', 'log-out']);
+  }
+
+  init(data) {
+    this.mode = data && data.mode ? data.mode : 'solo';
+    this.code = data && data.code
+      ? String(data.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+      : '';
+  }
+
+  create() {
+    if (!this.textures.exists('card-back')) buildCardTextures(this);
+
+    this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
+    this.state = null;
+    this.room = null;
+    this.mySeat = -1;
+    this.myId = 'me';
+    this.rev = 0;
+    this.selectedIndex = 0;
+    this.colorIndex = 0;
+    this.pickerOpen = false;
+    this.pendingWildIndex = null;
+    this.pendingAction = false;
+    this.pendingTimer = null;
+    this.helloSeated = false;
+    this.helloEvent = null;
+    this.botTimer = null;
+    this.connecting = this.mode !== 'solo';
+    this.connectionLabel = this.mode === 'solo' ? '' : 'Connecting…';
+    this.prevStatus = '';
+    this.prevTurn = -1;
+
+    this.handImages = [];
+    this.opponentViews = [];
+    this.chipRects = [];
+    this.pileScale = 0.4;
+    this.pilePositions = { draw: { x: 0, y: 0 }, discard: { x: 0, y: 0 } };
+    this.handMetrics = { cx: 0, margin: 0, handY: 0, handH: 100 };
+    this.lobbyVisible = false;
+    this.pickerVisible = false;
+    this.endVisible = false;
+
+    this.buildScene();
+    this.bindInput();
+    this.setupMode();
+  }
+
+  // ---------- objects ----------
+
+  buildScene() {
+    this.bg = this.add.graphics().setDepth(0);
+    this.tableGfx = this.add.graphics().setDepth(1);
+    this.pileShadow = this.add.graphics().setDepth(8);
+    this.colorRing = this.add.graphics().setDepth(9);
+    this.chipsGfx = this.add.graphics().setDepth(38);
+
+    this.drawImage = this.add
+      .image(0, 0, 'card-back')
+      .setDepth(10)
+      .setInteractive({ useHandCursor: true });
+    this.drawImage.on('pointerdown', () => this.onDraw());
+    this.drawCaption = this.add
+      .text(0, 0, 'Draw', { fontFamily: FONT, fontSize: '13px', fontStyle: '700', color: '#d7efe2' })
+      .setOrigin(0.5)
+      .setDepth(11);
+
+    this.discardImage = this.add.image(0, 0, 'card-back').setDepth(12);
+
+    this.pillGfx = this.add.graphics().setDepth(40);
+    this.pillText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '14px', fontStyle: '700', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(41);
+    this.topText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: '700', color: '#bfe3d0' })
+      .setOrigin(0, 0.5)
+      .setDepth(41);
+
+    this.topBtnBg = this.add.graphics().setDepth(42);
+    this.topBtnIcon = this.add.image(0, 0, 'icon-rotate-ccw').setDepth(43).setScale(0.19);
+    this.topBtnHit = this.add
+      .rectangle(0, 0, 44, 44, 0, 0)
+      .setDepth(44)
+      .setInteractive({ useHandCursor: true });
+    this.topBtnHit.on('pointerdown', () => this.onTopButton());
+
+    this.messageText = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: '600',
+        color: '#e9f5ee',
+        align: 'center',
+        wordWrap: { width: 300 }
+      })
+      .setOrigin(0.5)
+      .setDepth(20);
+
+    // lobby / waiting overlay
+    this.lobbyDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.55).setDepth(55).setInteractive();
+    this.lobbyPanel = this.add.graphics().setDepth(56);
+    this.lobbyTitle = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '26px', fontStyle: '800', color: '#ffd54a' })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.lobbyInfo = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: '600',
+        color: '#cfe3da',
+        align: 'center',
+        wordWrap: { width: 300 }
+      })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.lobbyPlayers = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '14px',
+        fontStyle: '600',
+        color: '#e9f5ee',
+        align: 'center',
+        lineSpacing: 3
+      })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.shareButton = makeButton(this, {
+      width: 210,
+      height: 46,
+      label: 'Share invite link',
+      fontSize: 15,
+      depth: 58,
+      onClick: () => this.shareLink()
+    });
+    this.startButton = makeButton(this, {
+      width: 210,
+      height: 48,
+      label: 'Start game',
+      fontSize: 17,
+      depth: 58,
+      onClick: () => this.hostStartGame()
+    });
+
+    // color picker
+    this.pickDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.6).setDepth(55).setInteractive();
+    this.pickPanel = this.add.graphics().setDepth(56);
+    this.pickTitle = this.add
+      .text(0, 0, 'Choose a color', { fontFamily: FONT, fontSize: '20px', fontStyle: '800', color: '#fff7e0' })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.pickHint = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: '600', color: '#b9c8d6' })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.colorButtons = COLORS.map((color) => {
+      const rect = this.add
+        .rectangle(0, 0, 62, 62, COLOR_INT[color])
+        .setDepth(58)
+        .setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => this.chooseColor(color));
+      return rect;
+    });
+
+    // end-of-round overlay
+    this.endDim = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.62).setDepth(55).setInteractive();
+    this.endPanel = this.add.graphics().setDepth(56);
+    this.endTitle = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '30px', fontStyle: '800', color: '#ffd54a' })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.endSub = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '15px',
+        fontStyle: '500',
+        color: '#dbe7f0',
+        align: 'center',
+        wordWrap: { width: 260 }
+      })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.endHint = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: '600',
+        color: '#9fb3c2',
+        align: 'center',
+        wordWrap: { width: 270 }
+      })
+      .setOrigin(0.5)
+      .setDepth(59);
+    this.playAgainButton = makeButton(this, {
+      width: 200,
+      height: 50,
+      label: 'Play again',
+      fontSize: 17,
+      depth: 58,
+      onClick: () => this.again()
+    });
+    this.lobbyButton = makeButton(this, {
+      width: 170,
+      height: 42,
+      label: 'Back to lobby',
+      fontSize: 14,
+      fill: 0x0b1f18,
+      fillAlpha: 0.92,
+      textColor: '#fff7e0',
+      stroke: 0xffffff,
+      strokeAlpha: 0.4,
+      depth: 58,
+      onClick: () => this.hostBackToLobby()
+    });
+
+    this.lobbyItems = [this.lobbyDim, this.lobbyPanel, this.lobbyTitle, this.lobbyInfo, this.lobbyPlayers];
+    this.pickerItems = [this.pickDim, this.pickPanel, this.pickTitle, this.pickHint, ...this.colorButtons];
+    this.endItems = [this.endDim, this.endPanel, this.endTitle, this.endSub, this.endHint];
+  }
+
+  bindInput() {
+    const kb = this.input.keyboard;
+    kb.on('keydown-LEFT', () => this.moveSelection(-1));
+    kb.on('keydown-A', () => this.moveSelection(-1));
+    kb.on('keydown-RIGHT', () => this.moveSelection(1));
+    kb.on('keydown-D', () => this.moveSelection(1));
+    kb.on('keydown-UP', () => this.keyDraw());
+    kb.on('keydown-W', () => this.keyDraw());
+    kb.on('keydown-DOWN', () => this.keySecondary());
+    kb.on('keydown-S', () => this.keySecondary());
+    kb.on('keydown-SPACE', () => this.keyPrimary());
+    kb.on('keydown-ENTER', () => this.keyPrimary());
+    kb.on('keydown-R', () => {
+      if (this.state && this.state.status === 'over') this.again();
+    });
+    kb.on('keydown', (event) => {
+      if (event.key && event.key.length === 1 && event.key >= '1' && event.key <= '9') {
+        this.keyNumber(Number(event.key));
+      }
+    });
+
+    this.scale.on('resize', this.onResize, this);
+    this.events.once('shutdown', () => {
+      this.scale.off('resize', this.onResize, this);
+      if (this.botTimer) {
+        this.botTimer.remove();
+        this.botTimer = null;
+      }
+      if (this.pendingTimer) {
+        this.pendingTimer.remove();
+        this.pendingTimer = null;
+      }
+      if (this.helloEvent) {
+        this.helloEvent.remove();
+        this.helloEvent = null;
+      }
+      if (this.room) {
+        const room = this.room;
+        this.room = null;
+        room.close(false);
+      }
+    });
+  }
+
+  onResize(size) {
+    this.relayout(size);
+  }
+
+  // ---------- modes ----------
+
+  setupMode() {
+    if (this.mode === 'solo') {
+      this.myId = 'me';
+      this.startSoloAgain();
+      return;
+    }
+
+    if (!this.code) this.code = makeRoomCode();
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}#room=${this.code}`
+      );
+    } catch (err) {
+      /* ignore */
+    }
+
+    this.room = new Room(this.code);
+    this.myId = this.room.id;
+    this.connecting = true;
+    this.connectionLabel = 'Connecting…';
+
+    this.room.onStatus((status) => {
+      if (status === 'online') {
+        this.connecting = false;
+        this.connectionLabel = '';
+        if (this.mode === 'host') {
+          if (!this.state) this.openLobby();
+          else this.publishState();
+        } else if (!this.helloSeated) {
+          this.sendHello();
+        }
+        this.render();
+      } else if (status === 'offline') {
+        this.connectionLabel = 'Reconnecting…';
+        this.render();
+      } else {
+        this.connectionLabel = 'Connecting…';
+        this.render();
+      }
+    });
+
+    if (this.mode === 'host') {
+      this.mySeat = 0;
+      this.room.onHello((from) => this.onGuestHello(from));
+      this.room.onAction((from, action) => this.onGuestAction(from, action));
+      this.openLobby();
+      this.room.connect().catch(() => {
+        this.connectionLabel = 'Could not connect — check the internet.';
+        this.render();
+      });
+      return;
+    }
+
+    // guest
+    this.mySeat = -1;
+    this.room.onState((state) => this.onGuestState(state));
+    this.room.connect().then(() => {
+      this.sendHello();
+    }).catch(() => {
+      this.connectionLabel = 'Could not connect — check the internet.';
+      this.render();
+    });
+    this.helloEvent = this.time.addEvent({
+      delay: 2500,
+      loop: true,
+      callback: () => {
+        if (!this.helloSeated && this.room) this.sendHello();
+      }
+    });
+    this.render();
+  }
+
+  sendHello() {
+    if (!this.room || this.mode !== 'guest') return;
+    this.room.sendHello('Guest');
+  }
+
+  openLobby() {
+    const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
+      ? this.state.seats.map((s) => ({ id: s.id, name: s.name }))
+      : [{ id: this.myId, name: 'Host' }];
+    this.state = {
+      status: 'lobby',
+      host: this.myId,
+      code: this.code,
+      seats,
+      hands: [],
+      deck: [],
+      discard: [],
+      color: '',
+      turn: -1,
+      dir: 1,
+      drawn: null,
+      winner: null,
+      log: ''
+    };
+    this.mySeat = seats.findIndex((s) => s.id === this.myId);
+    this.publishState();
+    this.render();
+  }
+
+  publishState() {
+    if (this.mode !== 'host' || !this.room || !this.state) return;
+    this.state.rev = ++this.rev;
+    this.state.host = this.myId;
+    this.state.code = this.code;
+    this.room.publishState(this.state);
+  }
+
+  onGuestHello(from) {
+    if (this.mode !== 'host' || !this.state) return;
+    const seats = this.state.seats || [];
+    if (seats.some((s) => s.id === from)) {
+      this.publishState();
+      return;
+    }
+    if (this.state.status !== 'lobby') return;
+    if (seats.length >= MAX_PLAYERS) return;
+    seats.push({ id: from, name: `Guest ${seats.length + 1}` });
+    this.publishState();
+    this.render();
+  }
+
+  onGuestAction(from, action) {
+    if (this.mode !== 'host' || !this.state || this.state.status !== 'playing') return;
+    const seats = this.state.seats || [];
+    const seat = seats.findIndex((s) => s.id === from);
+    if (seat < 0) return;
+    applyAction(this.state, seat, action);
+    this.publishState();
+    this.render();
+  }
+
+  onGuestState(state) {
+    if (this.mode !== 'guest') return;
+    if (!state || !Array.isArray(state.seats)) return;
+    if (typeof state.rev === 'number' && state.rev < this.rev) return;
+    if (typeof state.rev === 'number') this.rev = state.rev;
+    this.connecting = false;
+    this.connectionLabel = '';
+    this.pendingAction = false;
+    if (this.pendingTimer) {
+      this.pendingTimer.remove();
+      this.pendingTimer = null;
+    }
+    this.state = state;
+    const seat = state.seats.findIndex((s) => s.id === this.myId);
+    if (seat >= 0) {
+      this.mySeat = seat;
+      this.helloSeated = true;
+    } else {
+      this.mySeat = -1;
+      this.pickerOpen = false;
+      this.pendingWildIndex = null;
+    }
+    if (state.status === 'lobby') {
+      this.pickerOpen = false;
+      this.pendingWildIndex = null;
+    }
+    this.render();
+  }
+
+  hostStartGame() {
+    if (this.mode !== 'host' || !this.state) return;
+    const seats = this.state.seats || [];
+    if (seats.length < 2) return;
+    this.state = createGame(seats.map((s) => ({ id: s.id, name: s.name })));
+    this.mySeat = this.state.seats.findIndex((s) => s.id === this.myId);
+    this.selectedIndex = 0;
+    this.pickerOpen = false;
+    this.pendingWildIndex = null;
+    haptic('cardPlay');
+    this.afterStateChange();
+  }
+
+  hostBackToLobby() {
+    if (this.mode !== 'host' || !this.state) return;
+    haptic('tick');
+    this.openLobby();
+  }
+
+  startSoloAgain() {
+    const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
+      ? this.state.seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot }))
+      : [{ id: 'me', name: 'You' }, { id: 'bot', name: 'Bot', bot: true }];
+    this.state = createGame(seats);
+    this.mySeat = 0;
+    this.selectedIndex = 0;
+    this.pickerOpen = false;
+    this.pendingWildIndex = null;
+    this.afterStateChange();
+  }
+
+  again() {
+    if (this.mode === 'solo') {
+      haptic('cardPlay');
+      this.startSoloAgain();
+    } else if (this.mode === 'host') {
+      this.hostStartGame();
+    }
+  }
+
+  leaveToMenu() {
+    const room = this.room;
+    this.room = null;
+    if (room) room.close(this.mode === 'host');
+    try {
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch (err) {
+      /* ignore */
+    }
+    this.scene.start('Boot');
+  }
+
+  onTopButton() {
+    if (this.mode === 'solo') {
+      haptic('cardPlay');
+      this.startSoloAgain();
+    } else {
+      this.leaveToMenu();
+    }
+  }
+
+  shareLink() {
+    const link = `${window.location.origin}${window.location.pathname}?room=${this.code}`;
+    if (navigator.share) {
+      try {
+        navigator.share({
+          title: `UNO — room ${this.code}`,
+          text: `Join my UNO game! Room code: ${this.code}`,
+          url: link
+        }).catch(() => {});
+        return;
+      } catch (err) {
+        /* try clipboard below */
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(() => {
+        this.shareButton.setLabel('Link copied!');
+      }).catch(() => {});
+    }
+  }
+
+  // ---------- rendering ----------
+
+  render() {
+    this.rebuildDynamic();
+    this.applyOverlays();
+    this.updateHud();
+    this.relayout();
+
+    const state = this.state;
+    const status = state ? state.status : 'none';
+    if (status === 'over' && this.prevStatus !== 'over') {
+      haptic(state.winner === this.mySeat ? 'win' : 'lose');
+    }
+    if (status === 'playing' && state.turn === this.mySeat && this.prevTurn !== this.mySeat) {
+      haptic('myTurn');
+    }
+    this.prevStatus = status;
+    this.prevTurn = state && status === 'playing' ? state.turn : -1;
+    this.scheduleBot();
+  }
+
+  rebuildDynamic() {
+    for (const img of this.handImages) img.destroy();
+    this.handImages = [];
+    for (const view of this.opponentViews) {
+      view.name.destroy();
+      view.count.destroy();
+      view.card.destroy();
+    }
+    this.opponentViews = [];
+
+    const state = this.state;
+    if (!state || state.status === 'lobby' || !Array.isArray(state.hands)) return;
+
+    if (this.mySeat >= 0 && state.hands[this.mySeat]) {
+      const hand = state.hands[this.mySeat];
+      if (this.selectedIndex >= hand.length) this.selectedIndex = Math.max(0, hand.length - 1);
+      this.handImages = hand.map((code, index) => {
+        const img = this.add.image(0, 0, cardTextureKey(code)).setDepth(20);
+        img.handIndex = index;
+        img.cardCode = code;
+        img.setInteractive({ useHandCursor: true });
+        img.on('pointerdown', () => this.onCardTapped(index));
+        return img;
+      });
+    }
+
+    state.seats.forEach((seat, index) => {
+      if (index === this.mySeat) return;
+      const name = this.add
+        .text(0, 0, seat.name, { fontFamily: FONT, fontSize: '11px', fontStyle: '700', color: '#dff0e6' })
+        .setOrigin(0.5)
+        .setDepth(45);
+      const count = this.add
+        .text(0, 0, String((state.hands[index] || []).length), {
+          fontFamily: FONT,
+          fontSize: '12px',
+          fontStyle: '800',
+          color: '#ffd54a'
+        })
+        .setOrigin(0.5)
+        .setDepth(46);
+      const card = this.add.image(0, 0, 'card-back').setDepth(44);
+      this.opponentViews.push({ name, count, card, index });
+    });
+  }
+
+  computeLobbyVisible() {
+    if (this.mode === 'solo') return false;
+    if (!this.state) return true;
+    if (this.state.status === 'lobby') return true;
+    return this.mySeat < 0;
+  }
+
+  applyOverlays() {
+    const state = this.state;
+    this.lobbyVisible = this.computeLobbyVisible();
+    this.pickerVisible = this.pickerOpen && !this.lobbyVisible;
+    this.endVisible = !!(state && state.status === 'over') && !this.lobbyVisible;
+
+    this.lobbyItems.forEach((item) => item.setVisible(this.lobbyVisible));
+    const lobbyReal = this.lobbyVisible && !!state && state.status === 'lobby';
+    this.shareButton.setVisible(lobbyReal);
+    this.startButton.setVisible(lobbyReal && this.mode === 'host');
+
+    this.pickerItems.forEach((item) => item.setVisible(this.pickerVisible));
+    this.colorButtons.forEach((rect) => {
+      if (rect.input) rect.input.enabled = this.pickerVisible;
+    });
+
+    this.endItems.forEach((item) => item.setVisible(this.endVisible));
+    this.playAgainButton.setVisible(this.endVisible && (this.mode === 'solo' || this.mode === 'host'));
+    this.lobbyButton.setVisible(this.endVisible && this.mode === 'host');
+
+    [this.lobbyDim, this.pickDim, this.endDim].forEach((dim) => {
+      if (dim.input) dim.input.enabled = dim.visible;
+    });
+  }
+
+  updateHud() {
+    const state = this.state;
+    const online = this.mode !== 'solo';
+
+    this.topText.setText(this.mode === 'solo' ? 'Solo' : `Room ${this.code}`);
+    this.topBtnIcon.setTexture(this.mode === 'solo' ? 'icon-rotate-ccw' : 'icon-log-out');
+
+    let label = '';
+    let color = '#ffd54a';
+    if (!state) {
+      label = this.connectionLabel || 'Connecting…';
+      color = '#dbe7f0';
+    } else if (state.status === 'lobby') {
+      label = 'Lobby';
+      color = '#ffd54a';
+    } else if (state.status === 'over') {
+      const won = state.winner === this.mySeat;
+      const winnerSeat = state.seats[state.winner];
+      label = won ? 'You win!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins`;
+      color = won ? '#ffd54a' : '#ff9b8a';
+    } else if (state.turn === this.mySeat) {
+      label = 'Your turn';
+      color = '#ffd54a';
+    } else {
+      const turnSeat = state.seats[state.turn];
+      label = `${turnSeat ? turnSeat.name : 'Player'}'s turn`;
+      color = '#dbe7f0';
+    }
+    this.pillText.setText(label).setColor(color);
+    const pw = Math.max(104, this.pillText.width + 30);
+    this.pillGfx.clear();
+    this.pillGfx.fillStyle(0x0b1f18, 0.85);
+    this.pillGfx.fillRoundedRect(-pw / 2, -15, pw, 30, 15);
+    this.pillGfx.lineStyle(1.5, 0xffffff, 0.22);
+    this.pillGfx.strokeRoundedRect(-pw / 2, -15, pw, 30, 15);
+
+    const playing = !!(state && state.status === 'playing' && Array.isArray(state.discard) && state.discard.length);
+    if (playing) {
+      const topCode = state.discard[state.discard.length - 1];
+      this.discardImage.setTexture(cardTextureKey(topCode));
+      const myDraw = state.drawn && state.drawn.seat === this.mySeat && state.turn === this.mySeat;
+      this.drawCaption
+        .setText(myDraw ? 'Pass' : `Draw · ${state.deck ? state.deck.length : 0}`)
+        .setColor(myDraw ? '#ffd54a' : '#d7efe2');
+    } else {
+      this.drawCaption.setText('Draw').setColor('#d7efe2');
+    }
+
+    let msg = '';
+    if (online && this.connectionLabel) {
+      msg = this.connectionLabel;
+    } else if (state && state.status === 'playing') {
+      const mine = state.turn === this.mySeat;
+      if (mine && state.drawn && state.drawn.seat === this.mySeat) {
+        msg = 'You may play the card you drew, or tap the deck to pass.';
+      } else {
+        msg = state.log || (mine ? 'Your turn.' : '');
+      }
+    }
+    this.messageText.setText(msg);
+
+    if (this.lobbyVisible) {
+      if (!state) {
+        if (this.mode === 'guest') {
+          this.lobbyTitle.setText(`Room ${this.code}`);
+          this.lobbyInfo.setText(this.connectionLabel || 'Waiting for the host to open the room…');
+        } else {
+          this.lobbyTitle.setText(this.connectionLabel || 'Connecting…');
+          this.lobbyInfo.setText('Opening a room…');
+        }
+        this.lobbyPlayers.setText('');
+      } else if (state.status === 'lobby') {
+        const seats = state.seats || [];
+        const mine = seats.some((s) => s.id === this.myId);
+        this.lobbyTitle.setText(`Room ${this.code}`);
+        if (this.mode === 'host') {
+          this.lobbyInfo.setText(`${seats.length}/8 players — share the link, then start`);
+        } else if (!mine) {
+          this.lobbyInfo.setText(this.connectionLabel || 'Joining room…');
+        } else {
+          this.lobbyInfo.setText(`Waiting for the host to start…  (${seats.length}/8)`);
+        }
+        this.lobbyPlayers.setText(
+          seats.map((s, i) => `${i + 1}. ${s.name}${s.id === this.myId ? '  (you)' : ''}`).join('\n')
+        );
+      } else {
+        this.lobbyTitle.setText('Game in progress');
+        this.lobbyInfo.setText("You'll join when the host goes back to the lobby.");
+        this.lobbyPlayers.setText('');
+      }
+    }
+
+    if (this.endVisible && state) {
+      const won = state.winner === this.mySeat;
+      const winnerSeat = state.seats[state.winner];
+      this.endTitle
+        .setText(won ? 'You win!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins`)
+        .setColor(won ? '#ffd54a' : '#ff9b8a');
+      this.endSub.setText(won ? 'You emptied your hand first.' : 'Better luck next round.');
+      if (this.mode === 'guest') {
+        this.endHint.setText('Waiting for the host to start another round…');
+      } else if (this.mode === 'host') {
+        this.endHint.setText('Play again, or go back to the lobby to let new players join.');
+      } else {
+        this.endHint.setText('');
+      }
+    }
+
+    if (this.pickerOpen) {
+      this.pickHint.setText(this.coarse ? 'Tap a color' : 'Tap a color or press 1–4');
+    }
+  }
+
+  drawRing() {
+    const state = this.state;
+    this.colorRing.clear();
+    if (!state || !state.color) return;
+    const p = this.pilePositions.discard;
+    const pileW = CARD_TEXTURE_W * this.pileScale;
+    const pileH = CARD_TEXTURE_H * this.pileScale;
+    this.colorRing.lineStyle(5, COLOR_INT[state.color] ?? 0xffffff, 0.95);
+    this.colorRing.strokeRoundedRect(
+      p.x - pileW / 2 - 8,
+      p.y - pileH / 2 - 8,
+      pileW + 16,
+      pileH + 16,
+      pileW * 0.22
+    );
+  }
+
+  relayout(size = this.scale.gameSize) {
+    const w = size.width;
+    const h = size.height;
+    this.cameras.resize(w, h);
+
+    const minSide = Math.min(w, h);
+    const short = h < 560;
+    const margin = Math.max(10, minSide * 0.035);
+    const cx = w / 2;
+
+    this.bg.clear();
+    this.bg.fillStyle(0x0e3b2a, 1);
+    this.bg.fillRect(0, 0, w, h);
+    this.bg.fillStyle(0x104730, 0.7);
+    this.bg.fillEllipse(cx, h * 0.46, minSide * 1.45, h * 0.9);
+
+    // top bar
+    const pillY = margin + 16;
+    this.pillGfx.setPosition(cx, pillY);
+    this.pillText.setPosition(cx, pillY);
+    this.topText.setPosition(margin, pillY);
+    const tbX = w - margin - 18;
+    this.topBtnBg.clear();
+    this.topBtnBg.setPosition(tbX, pillY);
+    this.topBtnBg.fillStyle(0x0b1f18, 0.85);
+    this.topBtnBg.fillCircle(0, 0, 18);
+    this.topBtnBg.lineStyle(1.5, 0xffffff, 0.25);
+    this.topBtnBg.strokeCircle(0, 0, 18);
+    this.topBtnIcon.setPosition(tbX, pillY);
+    this.topBtnHit.setPosition(tbX, pillY);
+
+    // sizes
+    const pileH = Phaser.Math.Clamp(short ? h * 0.25 : minSide * 0.26, 68, 168);
+    let handH = Phaser.Math.Clamp(short ? h * 0.22 : minSide * 0.22, 70, 150);
+    const handCount = this.handImages.length;
+    if (handCount > 11) handH *= 0.82;
+    const pileW = pileH * (CARD_TEXTURE_W / CARD_TEXTURE_H);
+    const handW = handH * (CARD_TEXTURE_W / CARD_TEXTURE_H);
+
+    // opponent chips
+    const opps = this.opponentViews;
+    const cols = opps.length > 4 ? 4 : Math.max(1, opps.length);
+    const rows = opps.length > 0 ? Math.ceil(opps.length / cols) : 0;
+    const chipH = short ? 46 : 54;
+    const chipGap = 6;
+    const gridW = w - margin * 2;
+    const chipW = cols > 0 ? Math.min(130, (gridW - chipGap * (cols - 1)) / cols) : 0;
+    const gridTop = pillY + 24;
+    this.chipRects = [];
+    this.chipsGfx.clear();
+
+    if (opps.length > 0) {
+      const startX = cx - (cols * chipW + (cols - 1) * chipGap) / 2;
+      opps.forEach((view, i) => {
+        const r = Math.floor(i / cols);
+        const c = i % cols;
+        const inRow = Math.min(cols, opps.length - r * cols);
+        const rowOffset = ((cols - inRow) * (chipW + chipGap)) / 2;
+        const x = startX + rowOffset + c * (chipW + chipGap);
+        const y = gridTop + r * (chipH + chipGap);
+        const active = this.state && this.state.status === 'playing' && this.state.turn === view.index;
+        this.chipRects.push({ x, y, w: chipW, h: chipH, index: view.index, active });
+
+        this.chipsGfx.fillStyle(active ? 0x1f5138 : 0x0b1f18, active ? 0.95 : 0.72);
+        this.chipsGfx.fillRoundedRect(x, y, chipW, chipH, 12);
+        this.chipsGfx.lineStyle(active ? 2.5 : 1.2, active ? 0xf2c11b : 0xffffff, active ? 0.95 : 0.16);
+        this.chipsGfx.strokeRoundedRect(x, y, chipW, chipH, 12);
+
+        const miniH = Math.min(chipH - 22, 30);
+        view.card.setPosition(x + 18, y + chipH / 2).setScale(miniH / CARD_TEXTURE_H);
+        const textX = x + 32 + (chipW - 38) / 2;
+        view.name.setPosition(textX, y + chipH / 2 - 8);
+        view.count.setPosition(textX, y + chipH / 2 + 8);
+      });
+    }
+    const gridBottom = opps.length > 0 ? gridTop + rows * chipH + (rows - 1) * chipGap : pillY + 12;
+
+    // middle row and hand
+    const handY = h - margin - handH / 2 - Math.max(4, h * 0.015);
+    const handTop = handY - handH / 2 - handH * 0.16;
+    const regionTop = gridBottom + 10;
+    const regionBottom = handTop - 54;
+    let cy;
+    if (regionBottom - regionTop < pileH) {
+      cy = regionTop + pileH / 2;
+    } else {
+      cy = Phaser.Math.Clamp((regionTop + regionBottom) / 2, regionTop + pileH / 2, regionBottom - pileH / 2);
+    }
+
+    this.tableGfx.clear();
+    this.tableGfx.lineStyle(3, 0x1d6a4a, 0.5);
+    this.tableGfx.strokeEllipse(
+      cx,
+      cy,
+      Math.min(w - margin * 2, minSide * 1.15),
+      Math.min(h * 0.5, minSide * 0.95)
+    );
+
+    const sep = pileW * 1.8;
+    this.pileScale = pileH / CARD_TEXTURE_H;
+    this.pilePositions = { draw: { x: cx - sep / 2, y: cy }, discard: { x: cx + sep / 2, y: cy } };
+    this.handMetrics = { cx, margin, handY, handH };
+
+    this.pileShadow.clear();
+    this.pileShadow.fillStyle(0x000000, 0.25);
+    for (const p of [this.pilePositions.draw, this.pilePositions.discard]) {
+      this.pileShadow.fillRoundedRect(
+        p.x - pileW / 2 + 3,
+        p.y - pileH / 2 + 5,
+        pileW,
+        pileH,
+        pileW * 0.18
+      );
+    }
+
+    this.drawImage.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y).setScale(this.pileScale);
+    this.drawCaption.setPosition(this.pilePositions.draw.x, this.pilePositions.draw.y + pileH / 2 + 16);
+    this.discardImage
+      .setPosition(this.pilePositions.discard.x, this.pilePositions.discard.y)
+      .setScale(this.pileScale);
+    this.drawRing();
+
+    // message
+    let msgY = (cy + pileH / 2 + handTop) / 2 + 4;
+    msgY = Math.max(cy + pileH / 2 + 26, Math.min(msgY, handTop - 26));
+    this.messageText.setPosition(cx, msgY);
+    this.messageText.setWordWrapWidth(Math.min(w - margin * 2, 400));
+
+    // hand
+    const state = this.state;
+    const n = this.handImages.length;
+    const handScale = handH / CARD_TEXTURE_H;
+    const spacing = n > 1 ? Math.min(handW * 0.8, (w - margin * 2 - handW) / (n - 1)) : 0;
+    const myTurn = !!(state && state.status === 'playing' && state.turn === this.mySeat);
+    const topCode = state && state.discard && state.discard.length ? state.discard[state.discard.length - 1] : null;
+    this.handImages.forEach((img, i) => {
+      const selected = myTurn && i === this.selectedIndex;
+      const playable = myTurn && topCode && canPlayCard(img.cardCode, topCode, state.color);
+      const x = cx + (i - (n - 1) / 2) * spacing;
+      let y = handY;
+      let scale = handScale;
+      if (selected) {
+        y -= handH * 0.16;
+        scale *= 1.06;
+      }
+      img.setPosition(x, y).setScale(scale);
+      img.setAlpha(myTurn ? (playable ? 1 : 0.55) : 0.9);
+    });
+
+    // color picker overlay
+    const pickW = Math.min(w * 0.88, 360);
+    const pickH = 216;
+    this.pickDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
+    this.pickPanel.clear();
+    this.pickPanel.fillStyle(0x13202b, 0.98);
+    this.pickPanel.fillRoundedRect(cx - pickW / 2, h / 2 - pickH / 2, pickW, pickH, 24);
+    this.pickPanel.lineStyle(2, 0xffffff, 0.16);
+    this.pickPanel.strokeRoundedRect(cx - pickW / 2, h / 2 - pickH / 2, pickW, pickH, 24);
+    this.pickTitle.setPosition(cx, h / 2 - pickH / 2 + 38);
+    const btnBase = 62;
+    const btnSize = Math.min(btnBase, (pickW - 88) / 4);
+    const btnSep = btnSize + 14;
+    this.colorButtons.forEach((rect, i) => {
+      const selected = i === this.colorIndex;
+      rect.setPosition(cx + (i - 1.5) * btnSep, h / 2 + 4);
+      rect.setScale((btnSize / btnBase) * (selected ? 1.1 : 1));
+      rect.setStrokeStyle(selected ? 4 : 2, 0xffffff, selected ? 1 : 0.45);
+    });
+    this.pickHint.setPosition(cx, h / 2 + pickH / 2 - 26);
+
+    // lobby overlay
+    const lw = Math.min(w * 0.9, 380);
+    const lh = Math.min(h * 0.82, 400);
+    const lTop = h / 2 - lh / 2;
+    this.lobbyDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
+    this.lobbyPanel.clear();
+    this.lobbyPanel.fillStyle(0x13202b, 0.98);
+    this.lobbyPanel.fillRoundedRect(cx - lw / 2, lTop, lw, lh, 24);
+    this.lobbyPanel.lineStyle(2, 0xffffff, 0.16);
+    this.lobbyPanel.strokeRoundedRect(cx - lw / 2, lTop, lw, lh, 24);
+    this.lobbyTitle.setPosition(cx, lTop + 38);
+    this.lobbyInfo.setPosition(cx, lTop + 74);
+    this.lobbyInfo.setWordWrapWidth(lw - 40);
+    const shareY = lTop + lh - 104;
+    const startY = lTop + lh - 44;
+    this.shareButton.setPosition(cx, shareY);
+    this.startButton.setPosition(cx, startY);
+    const listTop = lTop + 100;
+    const listBottom = this.mode === 'host' ? shareY - 30 : lTop + lh - 26;
+    this.lobbyPlayers.setPosition(cx, (listTop + listBottom) / 2);
+
+    // end overlay
+    const ew = Math.min(w * 0.9, 360);
+    const eh = 300;
+    const eTop = h / 2 - eh / 2;
+    this.endDim.setPosition(cx, h / 2).setScale(w / 100, h / 100);
+    this.endPanel.clear();
+    this.endPanel.fillStyle(0x13202b, 0.98);
+    this.endPanel.fillRoundedRect(cx - ew / 2, eTop, ew, eh, 24);
+    this.endPanel.lineStyle(2, 0xffffff, 0.16);
+    this.endPanel.strokeRoundedRect(cx - ew / 2, eTop, ew, eh, 24);
+    this.endTitle.setPosition(cx, eTop + 44);
+    this.endSub.setPosition(cx, eTop + 88).setWordWrapWidth(ew - 48);
+    this.endHint.setPosition(cx, eTop + 128).setWordWrapWidth(ew - 48);
+    this.playAgainButton.setPosition(cx, eTop + 178);
+    this.lobbyButton.setPosition(cx, eTop + 238);
+  }
+
+  // ---------- actions ----------
+
+  canAct() {
+    const state = this.state;
+    if (!state || state.status !== 'playing') return false;
+    if (state.turn !== this.mySeat) return false;
+    if (this.mode === 'guest' && this.pendingAction) return false;
+    return true;
+  }
+
+  sendAction(action) {
+    if (!this.canAct()) return;
+    if (this.mode === 'guest') {
+      this.pendingAction = true;
+      if (this.pendingTimer) this.pendingTimer.remove();
+      this.pendingTimer = this.time.delayedCall(1200, () => {
+        this.pendingTimer = null;
+        this.pendingAction = false;
+        this.render();
+      });
+      if (this.room) this.room.sendAction(action);
+      haptic(action.type === 'play' ? 'cardPlay' : 'cardDraw');
+      return;
+    }
+    const err = applyAction(this.state, this.mySeat, action);
+    if (err) {
+      haptic('cardError');
+      this.messageText.setText(err);
+      return;
+    }
+    haptic(action.type === 'play' ? 'cardPlay' : 'cardDraw');
+    this.afterStateChange();
+  }
+
+  afterStateChange() {
+    if (this.mode === 'host') this.publishState();
+    this.render();
+  }
+
+  onCardTapped(index) {
+    const state = this.state;
+    if (!state || state.status !== 'playing') return;
+    if (state.turn !== this.mySeat) return;
+    if (this.mode === 'guest' && this.pendingAction) return;
+    const hand = state.hands[this.mySeat] || [];
+    const code = hand[index];
+    if (!code) return;
+    this.selectedIndex = index;
+    const top = state.discard[state.discard.length - 1];
+    if (!canPlayCard(code, top, state.color)) {
+      haptic('cardError');
+      const img = this.handImages[index];
+      if (img) {
+        this.tweens.add({
+          targets: img,
+          x: img.x + 8,
+          duration: 55,
+          yoyo: true,
+          repeat: 1,
+          ease: 'Sine.easeInOut'
+        });
+      }
+      this.messageText.setText('That card does not match the color or number.');
+      return;
+    }
+    if (code.startsWith('w:')) {
+      this.pendingWildIndex = index;
+      this.pickerOpen = true;
+      this.colorIndex = 0;
+      haptic('wild');
+      this.render();
+      return;
+    }
+    this.sendAction({ type: 'play', index });
+  }
+
+  chooseColor(color) {
+    if (!this.pickerOpen || this.pendingWildIndex === null) return;
+    const index = this.pendingWildIndex;
+    this.pickerOpen = false;
+    this.pendingWildIndex = null;
+    this.sendAction({ type: 'play', index, color });
+    this.render();
+  }
+
+  onDraw() {
+    if (!this.canAct()) return;
+    const state = this.state;
+    if (state.drawn && state.drawn.seat === this.mySeat) {
+      this.sendAction({ type: 'pass' });
+      return;
+    }
+    this.sendAction({ type: 'draw' });
+  }
+
+  moveSelection(dir) {
+    if (this.pickerOpen) {
+      const count = COLORS.length;
+      this.colorIndex = (this.colorIndex + dir + count) % count;
+      haptic('tick');
+      this.render();
+      return;
+    }
+    if (!this.canAct()) return;
+    const hand = this.state.hands[this.mySeat] || [];
+    if (hand.length === 0) return;
+    this.selectedIndex = (this.selectedIndex + dir + hand.length) % hand.length;
+    haptic('tick');
+    this.render();
+  }
+
+  keyPrimary() {
+    if (this.lobbyVisible) {
+      if (this.mode === 'host' && this.state && this.state.status === 'lobby') this.hostStartGame();
+      return;
+    }
+    if (this.state && this.state.status === 'over') {
+      this.again();
+      return;
+    }
+    if (this.pickerOpen) {
+      this.chooseColor(COLORS[this.colorIndex]);
+      return;
+    }
+    if (!this.canAct()) return;
+    const hand = this.state.hands[this.mySeat] || [];
+    if (hand[this.selectedIndex]) this.onCardTapped(this.selectedIndex);
+  }
+
+  keySecondary() {
+    if (this.canAct() && this.state.drawn && this.state.drawn.seat === this.mySeat) {
+      this.sendAction({ type: 'pass' });
+    }
+  }
+
+  keyDraw() {
+    if (this.canAct()) this.onDraw();
+  }
+
+  keyNumber(n) {
+    if (this.pickerOpen) {
+      if (COLORS[n - 1]) this.chooseColor(COLORS[n - 1]);
+      return;
+    }
+    if (!this.canAct()) return;
+    const hand = this.state.hands[this.mySeat] || [];
+    if (hand[n - 1]) {
+      this.selectedIndex = n - 1;
+      this.onCardTapped(n - 1);
+    }
+  }
+
+  scheduleBot() {
+    if (this.mode !== 'solo' || this.botTimer) return;
+    const state = this.state;
+    if (!state || state.status !== 'playing') return;
+    const seat = state.turn;
+    if (!state.seats[seat] || !state.seats[seat].bot) return;
+    this.botTimer = this.time.delayedCall(950, () => {
+      this.botTimer = null;
+      const s = this.state;
+      if (!s || s.status !== 'playing' || s.turn !== seat) return;
+      let action = aiAction(s, seat);
+      let err = applyAction(s, seat, action);
+      if (err) {
+        action = { type: 'draw' };
+        err = applyAction(s, seat, action);
+      }
+      haptic(action.type === 'play' ? 'cardPlay' : 'cardDraw');
+      this.afterStateChange();
+    });
+  }
+}
