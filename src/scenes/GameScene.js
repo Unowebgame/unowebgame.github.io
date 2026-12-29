@@ -1,5 +1,5 @@
-import { COLORS, COLOR_INT, canPlayCard, cardTextureKey } from '../game/deck.js';
-import { createGame, applyAction, aiAction } from '../game/engine.js';
+import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
+import { createGame, applyAction, aiAction, isPlayable } from '../game/engine.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
 import { haptic } from '../haptics.js';
@@ -696,6 +696,9 @@ export class GameScene extends Phaser.Scene {
       label = `${turnSeat ? turnSeat.name : 'Player'}'s turn`;
       color = '#dbe7f0';
     }
+    if (state && state.status === 'playing' && state.pending && state.pending.count > 0) {
+      label = `${label} · +${state.pending.count}`;
+    }
     this.pillText.setText(label).setColor(color);
     const pw = Math.max(104, this.pillText.width + 30);
     this.pillGfx.clear();
@@ -709,9 +712,17 @@ export class GameScene extends Phaser.Scene {
       const topCode = state.discard[state.discard.length - 1];
       this.discardImage.setTexture(cardTextureKey(topCode));
       const myDraw = state.drawn && state.drawn.seat === this.mySeat && state.turn === this.mySeat;
-      this.drawCaption
-        .setText(myDraw ? 'Pass' : `Draw · ${state.deck ? state.deck.length : 0}`)
-        .setColor(myDraw ? '#ffd54a' : '#d7efe2');
+      const myPending = state.pending && state.pending.count > 0 && state.turn === this.mySeat;
+      let caption = `Draw · ${state.deck ? state.deck.length : 0}`;
+      let captionColor = '#d7efe2';
+      if (myPending) {
+        caption = `Take +${state.pending.count}`;
+        captionColor = '#ffb347';
+      } else if (myDraw) {
+        caption = 'Pass';
+        captionColor = '#ffd54a';
+      }
+      this.drawCaption.setText(caption).setColor(captionColor);
     } else {
       this.drawCaption.setText('Draw').setColor('#d7efe2');
     }
@@ -721,7 +732,10 @@ export class GameScene extends Phaser.Scene {
       msg = this.connectionLabel;
     } else if (state && state.status === 'playing') {
       const mine = state.turn === this.mySeat;
-      if (mine && state.drawn && state.drawn.seat === this.mySeat) {
+      if (mine && state.pending && state.pending.count > 0) {
+        const need = state.pending.type === 'draw2' ? 'Draw Two' : 'Wild Draw Four';
+        msg = `Stack a ${need}, or tap the deck to take +${state.pending.count}.`;
+      } else if (mine && state.drawn && state.drawn.seat === this.mySeat) {
         msg = 'You may play the card you drew, or tap the deck to pass.';
       } else {
         msg = state.log || (mine ? 'Your turn.' : '');
@@ -932,10 +946,9 @@ export class GameScene extends Phaser.Scene {
     const handScale = handH / CARD_TEXTURE_H;
     const spacing = n > 1 ? Math.min(handW * 0.8, (w - margin * 2 - handW) / (n - 1)) : 0;
     const myTurn = !!(state && state.status === 'playing' && state.turn === this.mySeat);
-    const topCode = state && state.discard && state.discard.length ? state.discard[state.discard.length - 1] : null;
     this.handImages.forEach((img, i) => {
       const selected = myTurn && i === this.selectedIndex;
-      const playable = myTurn && topCode && canPlayCard(img.cardCode, topCode, state.color);
+      const playable = myTurn && isPlayable(state, img.cardCode);
       const x = cx + (i - (n - 1) / 2) * spacing;
       let y = handY;
       let scale = handScale;
@@ -1132,8 +1145,7 @@ export class GameScene extends Phaser.Scene {
     const code = hand[index];
     if (!code) return;
     this.selectedIndex = index;
-    const top = state.discard[state.discard.length - 1];
-    if (!canPlayCard(code, top, state.color)) {
+    if (!isPlayable(state, code)) {
       haptic('cardError');
       const img = this.handImages[index];
       if (img) {
@@ -1146,7 +1158,11 @@ export class GameScene extends Phaser.Scene {
           ease: 'Sine.easeInOut'
         });
       }
-      this.messageText.setText('That card does not match the color or number.');
+      this.messageText.setText(
+        state.pending && state.pending.count > 0
+          ? 'Answer the Draw stack with a matching Draw card — or tap the deck to take it.'
+          : 'That card does not match the color or number.'
+      );
       return;
     }
     if (code.startsWith('w:')) {
@@ -1172,6 +1188,10 @@ export class GameScene extends Phaser.Scene {
   onDraw() {
     if (!this.canAct()) return;
     const state = this.state;
+    if (state.pending && state.pending.count > 0) {
+      this.sendAction({ type: 'draw' });
+      return;
+    }
     if (state.drawn && state.drawn.seat === this.mySeat) {
       this.sendAction({ type: 'pass' });
       return;
@@ -1214,7 +1234,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   keySecondary() {
-    if (this.canAct() && this.state.drawn && this.state.drawn.seat === this.mySeat) {
+    if (!this.canAct()) return;
+    if (this.state.pending && this.state.pending.count > 0) {
+      this.sendAction({ type: 'draw' });
+      return;
+    }
+    if (this.state.drawn && this.state.drawn.seat === this.mySeat) {
       this.sendAction({ type: 'pass' });
     }
   }

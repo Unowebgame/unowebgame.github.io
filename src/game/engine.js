@@ -65,6 +65,7 @@ export function createGame(seats) {
     dir: 1,
     drawn: null,
     called: seats.map(() => false),
+    pending: null,
     status: 'playing',
     winner: null,
     log: 'Game started — match the color or the number.',
@@ -81,6 +82,17 @@ function syncCalled(state) {
   for (let i = 0; i < state.seats.length; i++) {
     if (!state.hands[i] || state.hands[i].length !== 1) state.called[i] = false;
   }
+}
+
+// Whether a card can be played right now. While a Draw stack is pending, only
+// a matching Draw card can answer it; otherwise the usual color/number match.
+export function isPlayable(state, code) {
+  if (!state || !code) return false;
+  if (state.pending && state.pending.count > 0) {
+    return parseCard(code).type === state.pending.type;
+  }
+  const top = state.discard.length ? state.discard[state.discard.length - 1] : null;
+  return canPlayCard(code, top, state.color);
 }
 
 // Applies one action for a seat, mutating the state. Returns null on success
@@ -110,7 +122,13 @@ export function applyAction(state, seat, action) {
     const index = action.index;
     if (typeof index !== 'number' || index < 0 || index >= hand.length) return 'No such card.';
     const code = hand[index];
-    if (!canPlayCard(code, top, state.color)) return 'That card does not match.';
+    if (state.pending && state.pending.count > 0) {
+      if (parseCard(code).type !== state.pending.type) {
+        return 'Answer the Draw stack with a matching Draw card, or draw the pile.';
+      }
+    } else if (!canPlayCard(code, top, state.color)) {
+      return 'That card does not match.';
+    }
     const card = parseCard(code);
     if (card.color === 'wild' && !COLORS.includes(action.color)) return 'Pick a color.';
 
@@ -150,19 +168,10 @@ export function applyAction(state, seat, action) {
     }
 
     let skip = false;
-    let drawCount = 0;
     if (card.type === 'skip') skip = true;
     if (card.type === 'reverse') {
       if (n === 2) skip = true;
       else state.dir *= -1;
-    }
-    if (card.type === 'draw2') {
-      skip = true;
-      drawCount = 2;
-    }
-    if (card.type === 'wild4') {
-      skip = true;
-      drawCount = 4;
     }
 
     let next = stepTurn(state, state.turn);
@@ -172,12 +181,18 @@ export function applyAction(state, seat, action) {
     if (card.type === 'wild' || card.type === 'wild4') {
       notes.push(`Color is now ${newColor}.`);
     }
-    if (drawCount > 0) {
-      const drawn = drawCards(state, next, drawCount);
-      notes.push(`${state.seats[next].name} draws ${drawn}${skip ? ' and is skipped' : ''}.`);
+
+    // Draw cards put a stack on the next player instead of resolving at once:
+    // they answer with a matching Draw card or draw the whole pile.
+    if (card.type === 'draw2' || card.type === 'wild4') {
+      const add = card.type === 'draw2' ? 2 : 4;
+      const owed = state.pending && state.pending.count > 0 ? state.pending.count : 0;
+      state.pending = { count: owed + add, type: card.type };
+      notes.push(`Pending draw is now ${state.pending.count}.`);
     }
+
     if (skip) {
-      if (drawCount === 0) notes.push(`${state.seats[next].name} is skipped.`);
+      notes.push(`${state.seats[next].name} is skipped.`);
       next = stepTurn(state, next);
     }
     if (card.type === 'reverse' && n > 2) notes.push('Direction reversed.');
@@ -189,6 +204,17 @@ export function applyAction(state, seat, action) {
   }
 
   if (action.type === 'draw') {
+    if (state.pending && state.pending.count > 0) {
+      const owed = state.pending.count;
+      state.pending = null;
+      state.drawn = null;
+      const taken = drawCards(state, seat, owed);
+      state.turn = stepTurn(state, state.turn);
+      syncCalled(state);
+      state.log = `${name} ${name === 'You' ? 'draw' : 'draws'} ${taken} cards.`;
+      state.updated = Date.now();
+      return null;
+    }
     if (state.drawn && state.drawn.seat === seat) return 'You already drew — play it or pass.';
     const code = drawFromDeck(state);
     if (!code) {
@@ -249,6 +275,12 @@ export function aiAction(state, seat) {
   if (!hand || hand.length === 0) return { type: 'draw' };
   if (hand.length === 1 && !(state.called && state.called[seat])) {
     return { type: 'uno' };
+  }
+  if (state.pending && state.pending.count > 0) {
+    for (let i = 0; i < hand.length; i++) {
+      if (parseCard(hand[i]).type === state.pending.type) return playActionFor(state, seat, i);
+    }
+    return { type: 'draw' };
   }
   if (state.drawn && state.drawn.seat === seat) {
     const idx = hand.lastIndexOf(state.drawn.code);
