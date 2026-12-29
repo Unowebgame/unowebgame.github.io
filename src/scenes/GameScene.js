@@ -928,7 +928,7 @@ export class GameScene extends Phaser.Scene {
     // invite links point at the public GitHub Pages copy instead.
     const preview = /--preview\.freemilk\.app$/i.test(window.location.hostname);
     const base = preview
-      ? 'https://shantanumanna108-dot.github.io/'
+      ? 'https://unowebgame.github.io/'
       : `${window.location.origin}${window.location.pathname}`;
     const link = `${base}?room=${this.code}`;
     if (navigator.share) {
