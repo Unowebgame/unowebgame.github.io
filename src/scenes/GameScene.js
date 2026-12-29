@@ -708,6 +708,7 @@ export class GameScene extends Phaser.Scene {
       dir: 1,
       drawn: null,
       winner: null,
+      rematch: [],
       log: ''
     };
     this.mySeat = seats.findIndex((s) => s.id === this.myId);
@@ -783,13 +784,74 @@ export class GameScene extends Phaser.Scene {
   }
 
   onGuestAction(from, action) {
-    if (this.mode !== 'host' || !this.state || this.state.status !== 'playing') return;
+    if (this.mode !== 'host' || !this.state || !action) return;
     const seats = this.state.seats || [];
     const seat = seats.findIndex((s) => s.id === from);
     if (seat < 0 || seats[seat].left) return;
+    if (action.type === 'rematch') {
+      if (this.state.status !== 'over') return;
+      this.toggleRematch(from);
+      return;
+    }
+    if (this.state.status !== 'playing') return;
     applyAction(this.state, seat, action);
     this.publishState();
     this.render();
+  }
+
+  // ---------- rematch ready-up in online rooms ----------
+
+  activeSeats() {
+    const seats = this.state && Array.isArray(this.state.seats) ? this.state.seats : [];
+    return seats.filter((s) => !s.left);
+  }
+
+  readyIds() {
+    return this.state && Array.isArray(this.state.rematch) ? this.state.rematch : [];
+  }
+
+  isRematchPhase() {
+    const state = this.state;
+    if (!state || state.status !== 'over' || this.mode === 'solo') return false;
+    const matchOver = state.matchWinner !== null && state.matchWinner !== undefined;
+    return matchOver && this.activeSeats().length >= 2;
+  }
+
+  allRematchReady() {
+    const active = this.activeSeats();
+    const ready = this.readyIds();
+    return active.length >= 2 && active.every((s) => ready.includes(s.id));
+  }
+
+  toggleRematch(id) {
+    if (this.mode !== 'host' || !this.state) return;
+    if (!Array.isArray(this.state.rematch)) this.state.rematch = [];
+    const i = this.state.rematch.indexOf(id);
+    if (i >= 0) this.state.rematch.splice(i, 1);
+    else this.state.rematch.push(id);
+    haptic('tick');
+    this.publishState();
+    this.render();
+  }
+
+  onRematch() {
+    const state = this.state;
+    if (this.mode === 'solo' || !state || state.status !== 'over') return;
+    if (this.mode === 'host') {
+      if (this.allRematchReady()) {
+        haptic('cardPlay');
+        this.hostStartGame();
+      } else {
+        this.toggleRematch(this.myId);
+      }
+      return;
+    }
+    // Guest: ask the host to mark this seat ready.
+    const now = Date.now();
+    if (this.rematchSentAt && now - this.rematchSentAt < 600) return;
+    this.rematchSentAt = now;
+    haptic('tick');
+    if (this.room) this.room.sendAction({ type: 'rematch' });
   }
 
   onGuestState(state) {
@@ -933,7 +995,18 @@ export class GameScene extends Phaser.Scene {
       haptic('cardPlay');
       this.startSoloAgain();
     } else if (this.mode === 'host') {
-      this.hostStartGame();
+      if (this.isRematchPhase()) {
+        if (this.allRematchReady()) {
+          haptic('cardPlay');
+          this.hostStartGame();
+        } else {
+          this.toggleRematch(this.myId);
+        }
+      } else {
+        this.hostStartGame();
+      }
+    } else if (this.isRematchPhase()) {
+      this.onRematch();
     }
   }
 
@@ -1167,8 +1240,10 @@ export class GameScene extends Phaser.Scene {
       if (pill.rect.input) pill.rect.input.enabled = showTargets;
     });
     const endActive = state && Array.isArray(state.seats) ? state.seats.filter((s) => !s.left).length : 0;
+    const rematchPhase = this.isRematchPhase();
     this.playAgainButton.setVisible(
-      this.endVisible && (this.mode === 'solo' || (this.mode === 'host' && endActive >= 2))
+      this.endVisible &&
+        (this.mode === 'solo' || rematchPhase || (this.mode === 'host' && endActive >= 2))
     );
     this.lobbyButton.setVisible(this.endVisible && this.mode === 'host');
     this.leaveButton.setVisible(this.lobbyVisible);
@@ -1356,8 +1431,14 @@ export class GameScene extends Phaser.Scene {
       const winnerSeat = state.seats[state.winner];
       const matchOver = state.matchWinner !== null && state.matchWinner !== undefined;
       const scores = state.scores || [];
+      const rematchPhase = this.isRematchPhase();
+      const readyList = this.readyIds();
+      const allReady = this.allRematchReady();
+      const iAmReady = readyList.includes(this.myId);
       const scoreLine = state.seats
-        .map((s, i) => (s.left ? null : `${s.name} ${scores[i] || 0}`))
+        .map((s, i) =>
+          s.left ? null : `${s.name} ${scores[i] || 0}${rematchPhase && readyList.includes(s.id) ? ' ✓' : ''}`
+        )
         .filter(Boolean)
         .join(' · ');
       const pts = state.roundPoints || 0;
@@ -1380,7 +1461,13 @@ export class GameScene extends Phaser.Scene {
           .setText(iWonMatch ? 'You win the match!' : `${matchSeat ? matchSeat.name : 'Someone'} wins the match!`)
           .setColor(iWonMatch ? '#ffd54a' : '#ff9b8a');
         this.endSub.setText(`Final score — ${scoreLine}`);
-        this.playAgainButton.setLabel('New match');
+        if (rematchPhase) {
+          if (this.mode === 'host' && allReady) this.playAgainButton.setLabel('Start rematch');
+          else if (iAmReady) this.playAgainButton.setLabel('Ready ✓');
+          else this.playAgainButton.setLabel('Rematch');
+        } else {
+          this.playAgainButton.setLabel('New match');
+        }
       } else {
         this.endTitle
           .setText(won ? 'You win the round!' : `${winnerSeat ? winnerSeat.name : 'Someone'} wins the round`)
@@ -1393,6 +1480,23 @@ export class GameScene extends Phaser.Scene {
           this.endHint.setText(state.log || 'Waiting for the host…');
         } else {
           this.endHint.setText('Everyone else left — go back to the lobby to invite new players.');
+        }
+      } else if (rematchPhase) {
+        const pendingNames = activeSeats
+          .filter((s) => !readyList.includes(s.id))
+          .map((s) => (s.id === this.myId ? 'you' : s.name));
+        if (pendingNames.length > 0) {
+          const waitText =
+            pendingNames.length === 1
+              ? pendingNames[0]
+              : pendingNames[0] === 'you'
+                ? `you and ${pendingNames.slice(1).join(', ')}`
+                : pendingNames.join(', ');
+          this.endHint.setText(`Waiting for ${waitText} to be ready…`);
+        } else if (this.mode === 'host') {
+          this.endHint.setText('Everyone is ready — start the rematch!');
+        } else {
+          this.endHint.setText('Everyone is ready — waiting for the host to start…');
         }
       } else if (this.mode === 'guest') {
         this.endHint.setText(

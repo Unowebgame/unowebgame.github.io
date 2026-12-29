@@ -110,6 +110,7 @@ export function createGame(seats, previous, gameMode) {
     pending: null,
     doubt: null,
     doubtSeq: 0,
+    rematch: [],
     scores: seats.map((s, i) => (carry ? previous.scores[i] || 0 : 0)),
     round,
     matchTarget,
