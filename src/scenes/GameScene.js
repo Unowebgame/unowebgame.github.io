@@ -1,6 +1,6 @@
 import { COLORS, COLOR_INT, cardTextureKey } from '../game/deck.js';
 import { createGame, applyAction, aiAction, isPlayable, MATCH_TARGET } from '../game/engine.js';
-import { loadDifficulty } from '../game/settings.js';
+import { loadDifficulty, loadPlayers } from '../game/settings.js';
 import { Room, makeRoomCode, MAX_PLAYERS } from '../net/room.js';
 import { buildCardTextures, CARD_TEXTURE_W, CARD_TEXTURE_H } from '../art/cards.js';
 import { Sfx } from '../audio/sfx.js';
@@ -563,11 +563,23 @@ export class GameScene extends Phaser.Scene {
     this.openLobby();
   }
 
+  soloSeats() {
+    const level = loadDifficulty();
+    const seats = [{ id: 'me', name: 'You' }];
+    if (loadPlayers() >= 3) {
+      seats.push({ id: 'bot1', name: 'Bot 1', bot: true, level });
+      seats.push({ id: 'bot2', name: 'Bot 2', bot: true, level });
+    } else {
+      seats.push({ id: 'bot', name: 'Bot', bot: true, level });
+    }
+    return seats;
+  }
+
   startSoloAgain() {
     const previous = this.state;
     const seats = this.state && Array.isArray(this.state.seats) && this.state.seats.length
       ? this.state.seats.map((s) => ({ id: s.id, name: s.name, bot: !!s.bot, level: s.level }))
-      : [{ id: 'me', name: 'You' }, { id: 'bot', name: 'Bot', bot: true, level: loadDifficulty() }];
+      : this.soloSeats();
     this.state = createGame(seats, previous);
     this.mySeat = 0;
     this.selectedIndex = 0;

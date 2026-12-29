@@ -24,3 +24,28 @@ export function saveDifficulty(level) {
     /* ignore */
   }
 }
+
+const PLAYERS_KEY = 'uno-players';
+
+export const PLAYER_COUNTS = [2, 3];
+
+export const PLAYER_LABELS = { 2: '2 players', 3: '3 players' };
+
+export function loadPlayers() {
+  try {
+    const value = Number(window.localStorage.getItem(PLAYERS_KEY));
+    if (PLAYER_COUNTS.includes(value)) return value;
+  } catch (err) {
+    /* ignore */
+  }
+  return 2;
+}
+
+export function savePlayers(count) {
+  if (!PLAYER_COUNTS.includes(count)) return;
+  try {
+    window.localStorage.setItem(PLAYERS_KEY, String(count));
+  } catch (err) {
+    /* ignore */
+  }
+}

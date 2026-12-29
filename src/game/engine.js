@@ -251,7 +251,8 @@ export function applyAction(state, seat, action) {
     }
 
     if (skip) {
-      notes.push(`${state.seats[next].name} is skipped.`);
+      const victim = state.seats[next].name;
+      notes.push(victim === 'You' ? 'You are skipped.' : `${victim} is skipped.`);
       next = stepTurn(state, next);
     }
     if (card.type === 'reverse' && n > 2) notes.push('Direction reversed.');

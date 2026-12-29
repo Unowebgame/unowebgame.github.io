@@ -1,7 +1,16 @@
 import { buildCardTextures, CARD_TEXTURE_H } from '../art/cards.js';
 import { haptic } from '../haptics.js';
 import { makeButton } from '../ui/button.js';
-import { DIFFICULTIES, DIFFICULTY_LABELS, loadDifficulty, saveDifficulty } from '../game/settings.js';
+import {
+  DIFFICULTIES,
+  DIFFICULTY_LABELS,
+  PLAYER_COUNTS,
+  PLAYER_LABELS,
+  loadDifficulty,
+  loadPlayers,
+  saveDifficulty,
+  savePlayers
+} from '../game/settings.js';
 
 const FONT = '-apple-system, system-ui, sans-serif';
 
@@ -38,6 +47,7 @@ export class BootScene extends Phaser.Scene {
     this.starting = false;
     this.codeEntryOpen = false;
     this.difficulty = loadDifficulty();
+    this.playerCount = loadPlayers();
     this.codeWrap = null;
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
 
@@ -141,7 +151,32 @@ export class BootScene extends Phaser.Scene {
         .setDepth(7);
       const hit = this.add.rectangle(0, 0, 88, 44, 0, 0).setDepth(8).setInteractive({ useHandCursor: true });
       hit.on('pointerdown', () => this.setDifficulty(level));
-      return { level, bg, text, hit };
+      return { value: level, bg, text, hit };
+    });
+
+    this.playersCaption = this.add
+      .text(0, 0, 'Players', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: '700',
+        color: '#8fb7a3'
+      })
+      .setOrigin(0.5)
+      .setDepth(6);
+    this.playerButtons = PLAYER_COUNTS.map((count) => {
+      const bg = this.add.graphics().setDepth(6);
+      const text = this.add
+        .text(0, 0, PLAYER_LABELS[count], {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: '800',
+          color: '#fff7e0'
+        })
+        .setOrigin(0.5)
+        .setDepth(7);
+      const hit = this.add.rectangle(0, 0, 88, 44, 0, 0).setDepth(8).setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => this.setPlayers(count));
+      return { value: count, bg, text, hit };
     });
 
     this.hint = this.add
@@ -182,6 +217,14 @@ export class BootScene extends Phaser.Scene {
     if (!DIFFICULTIES.includes(level) || level === this.difficulty) return;
     this.difficulty = level;
     saveDifficulty(level);
+    haptic('tick');
+    this.layout(this.scale.gameSize);
+  }
+
+  setPlayers(count) {
+    if (!PLAYER_COUNTS.includes(count) || count === this.playerCount) return;
+    this.playerCount = count;
+    savePlayers(count);
     haptic('tick');
     this.layout(this.scale.gameSize);
   }
@@ -292,7 +335,7 @@ export class BootScene extends Phaser.Scene {
     this.cameras.resize(w, h);
 
     const minSide = Math.min(w, h);
-    const tight = h < 700;
+    const tight = h < 820;
 
     this.bg.clear();
     this.bg.fillStyle(0x0e3b2a, 1);
@@ -328,47 +371,54 @@ export class BootScene extends Phaser.Scene {
       cursor = subY + this.subtitle.height / 2 + 34;
     }
 
-    const btnScale = tight ? 0.85 : 1;
+    const btnScale = tight ? 0.78 : 1;
     const scaleButton = (btn, s) => {
       btn.bg.setScale(s);
       btn.text.setScale(s);
       btn.hit.setScale(s);
     };
 
+    const halfH = tight ? 18 : 20;
+    const placePills = (buttons, active, y, gap) => {
+      buttons.forEach((btn, i) => {
+        const x = w / 2 + (i - (buttons.length - 1) / 2) * gap;
+        const selected = btn.value === active;
+        btn.bg.clear();
+        btn.bg.setPosition(x, y);
+        btn.bg.fillStyle(selected ? 0xf2c11b : 0x0b1f18, selected ? 1 : 0.92);
+        btn.bg.fillRoundedRect(-43, -halfH, 86, halfH * 2, halfH);
+        btn.bg.lineStyle(selected ? 2 : 1.5, 0xffffff, selected ? 0.85 : 0.32);
+        btn.bg.strokeRoundedRect(-43, -halfH, 86, halfH * 2, halfH);
+        btn.text.setColor(selected ? '#14161c' : '#fff7e0');
+        btn.text.setPosition(x, y);
+        btn.hit.setPosition(x, y);
+      });
+    };
+
     const soloY = cursor + 29 * btnScale;
     this.soloButton.setPosition(w / 2, soloY);
     scaleButton(this.soloButton, btnScale);
-    cursor = soloY + 29 * btnScale + (tight ? 16 : 24);
+    cursor = soloY + 29 * btnScale + (tight ? 14 : 24);
 
     this.diffCaption.setVisible(!tight);
     if (!tight) {
       this.diffCaption.setPosition(w / 2, cursor + 7);
       cursor += 7 + 15;
     }
-    const diffY = cursor + 21;
+    const diffY = cursor + halfH;
     const diffGap = Math.min(98, (w - 32) / 3);
-    this.diffButtons.forEach((btn, i) => {
-      const x = w / 2 + (i - 1) * diffGap;
-      const selected = btn.level === this.difficulty;
-      btn.bg.clear();
-      btn.bg.setPosition(x, diffY);
-      if (selected) {
-        btn.bg.fillStyle(0xf2c11b, 1);
-        btn.bg.fillRoundedRect(-43, -20, 86, 40, 20);
-        btn.bg.lineStyle(2, 0xffffff, 0.85);
-        btn.bg.strokeRoundedRect(-43, -20, 86, 40, 20);
-        btn.text.setColor('#14161c');
-      } else {
-        btn.bg.fillStyle(0x0b1f18, 0.92);
-        btn.bg.fillRoundedRect(-43, -20, 86, 40, 20);
-        btn.bg.lineStyle(1.5, 0xffffff, 0.32);
-        btn.bg.strokeRoundedRect(-43, -20, 86, 40, 20);
-        btn.text.setColor('#fff7e0');
-      }
-      btn.text.setPosition(x, diffY);
-      btn.hit.setPosition(x, diffY);
-    });
-    cursor = diffY + 20 + (tight ? 14 : 22);
+    placePills(this.diffButtons, this.difficulty, diffY, diffGap);
+    cursor = diffY + halfH + 10;
+
+    this.playersCaption.setVisible(!tight);
+    if (!tight) {
+      this.playersCaption.setPosition(w / 2, cursor + 7);
+      cursor += 7 + 15;
+    }
+    const playersY = cursor + halfH;
+    const playersGap = Math.min(116, (w - 60) / 2);
+    placePills(this.playerButtons, this.playerCount, playersY, playersGap);
+    cursor = playersY + halfH + (tight ? 14 : 18);
 
     const createY = cursor + 26 * btnScale;
     this.createButton.setPosition(w / 2, createY);
@@ -382,6 +432,6 @@ export class BootScene extends Phaser.Scene {
     if (!this.codeEntryOpen) {
       this.hint.setText(this.coarse ? 'Tap a mode to start' : 'Click a mode — Enter plays vs computer');
     }
-    this.hint.setPosition(w / 2, Math.min(h - 14, joinY + 26 * btnScale + 22));
+    this.hint.setPosition(w / 2, Math.min(h - 14, joinY + 26 * btnScale + (tight ? 16 : 22)));
   }
 }
