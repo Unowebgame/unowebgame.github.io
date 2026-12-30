@@ -69,7 +69,26 @@ export class BootScene extends Phaser.Scene {
     this.codeWrap = null;
     this.coarse = window.matchMedia('(any-pointer: coarse)').matches;
 
+    if (!this.textures.exists('menu-bg')) this.buildMenuBackground();
     this.bg = this.add.graphics().setDepth(0);
+    this.bgImage = this.add.image(0, 0, 'menu-bg').setDepth(0);
+    // Scattered UNO cards in the corners, faded into the felt behind the menu.
+    this.bgDeco = [];
+    const decoSpec = [
+      ['card-red-7', 0.1, 0.14, -0.5, 0.21, 0.2],
+      ['card-blue-skip', 0.9, 0.11, 0.44, 0.17, 0.19],
+      ['card-wild-wild4', 0.06, 0.56, 0.34, 0.14, 0.22],
+      ['card-green-reverse', 0.94, 0.52, -0.36, 0.16, 0.18],
+      ['card-yellow-draw2', 0.13, 0.9, 0.5, 0.19, 0.18],
+      ['cardf-dark-purple-flip', 0.87, 0.88, -0.46, 0.18, 0.17],
+      ['card-wild-wild', 0.52, 0.98, 0.12, 0.1, 0.14],
+      ['cardf-dark-teal-draw5', 0.5, 0.04, -0.14, 0.11, 0.14]
+    ];
+    decoSpec.forEach(([key, fx, fy, rot, fs, alpha]) => {
+      if (!this.textures.exists(key)) return;
+      const img = this.add.image(0, 0, key).setDepth(1).setRotation(rot).setAlpha(alpha);
+      this.bgDeco.push({ img, fx, fy, fs });
+    });
 
     this.fan = [];
     const fanSpec = [
@@ -487,6 +506,79 @@ export class BootScene extends Phaser.Scene {
     this.nameTarget = null;
   }
 
+  // A UNO-flavoured felt backdrop drawn once onto a canvas: deep green cloth
+  // with a warm spotlight up top, faint colour washes in the four corner
+  // colours, a card-back lattice, paper grain and darkened corners.
+  buildMenuBackground() {
+    const W = 512;
+    const H = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    const base = ctx.createLinearGradient(0, 0, 0, H);
+    base.addColorStop(0, '#0e3f2e');
+    base.addColorStop(0.45, '#0a2c21');
+    base.addColorStop(1, '#051710');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, W, H);
+
+    const blobs = [
+      ['rgba(226,59,59,0.15)', 30, 100, 240],
+      ['rgba(242,193,27,0.15)', W - 20, 210, 250],
+      ['rgba(53,163,90,0.15)', 60, H - 170, 270],
+      ['rgba(47,110,222,0.15)', W - 30, H - 120, 250]
+    ];
+    for (const [color, x, y, r] of blobs) {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, color);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    const spot = ctx.createRadialGradient(W / 2, H * 0.24, 10, W / 2, H * 0.24, W * 0.82);
+    spot.addColorStop(0, 'rgba(255,236,170,0.2)');
+    spot.addColorStop(0.55, 'rgba(255,236,170,0.05)');
+    spot.addColorStop(1, 'rgba(255,236,170,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(180,255,220,0.05)';
+    ctx.lineWidth = 2;
+    for (let d = -H; d < W + H; d += 36) {
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d + H, H);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d - H, H);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const img = ctx.getImageData(0, 0, W, H);
+    const data = img.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const n = (Math.random() - 0.5) * 16;
+      data[i] = Math.min(255, Math.max(0, data[i] + n));
+      data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + n));
+      data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + n));
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const vig = ctx.createRadialGradient(W / 2, H * 0.45, H * 0.22, W / 2, H * 0.5, H * 0.78);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.5)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
+
+    this.textures.addCanvas('menu-bg', canvas);
+  }
+
   layout(gameSize) {
     const w = gameSize.width;
     const h = gameSize.height;
@@ -496,12 +588,10 @@ export class BootScene extends Phaser.Scene {
     const tight = h < 820;
 
     this.bg.clear();
-    this.bg.fillStyle(0x0e3b2a, 1);
-    this.bg.fillRect(0, 0, w, h);
-    this.bg.fillStyle(0x125039, 0.55);
-    this.bg.fillEllipse(w / 2, h * 0.42, minSide * 1.3, minSide * 1.3);
-    this.bg.fillStyle(0x0a2e21, 0.35);
-    this.bg.fillEllipse(w / 2, h * 0.42, minSide * 0.8, minSide * 0.8);
+    this.bgImage.setPosition(w / 2, h / 2).setScale(Math.max(w / 512, h / 1024));
+    for (const d of this.bgDeco) {
+      d.img.setPosition(w * d.fx, h * d.fy).setScale((minSide * d.fs) / CARD_TEXTURE_H);
+    }
 
     // Lay the menu out from y = 0, then shrink it when the screen is too short
     // and centre whatever height it needs in the window.
