@@ -182,4 +182,116 @@ export class Sfx {
     src.start(now);
     src.stop(now + 0.18);
   }
+
+  // A bright pop for the thumbs-up reaction.
+  pop() {
+    const ctx = this.context();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(600, now);
+    osc.frequency.exponentialRampToValueAtTime(1500, now + 0.06);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.42, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(this.output(ctx));
+    osc.start(now);
+    osc.stop(now + 0.2);
+    this.tone(ctx, now + 0.02, 1760, 0.1, 0.11, 'triangle');
+  }
+
+  // A little rising horn run for the party reaction.
+  partyHorn() {
+    const ctx = this.context();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const last = i === notes.length - 1;
+      const when = now + i * 0.085;
+      this.tone(ctx, when, freq, last ? 0.34 : 0.12, last ? 0.24 : 0.17, 'triangle');
+      this.tone(ctx, when, freq, last ? 0.3 : 0.1, last ? 0.09 : 0.06, 'sawtooth');
+    });
+  }
+
+  // A two-note chuckle for the laugh reaction: each note drops in pitch.
+  chuckle() {
+    const ctx = this.context();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [
+      { at: 0, freq: 420, dur: 0.13, peak: 0.28 },
+      { at: 0.15, freq: 330, dur: 0.2, peak: 0.25 }
+    ];
+    notes.forEach((note) => {
+      const when = now + note.at;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(note.freq, when);
+      osc.frequency.exponentialRampToValueAtTime(note.freq * 0.76, when + note.dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.exponentialRampToValueAtTime(note.peak, when + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + note.dur);
+      osc.connect(gain);
+      gain.connect(this.output(ctx));
+      osc.start(when);
+      osc.stop(when + note.dur + 0.03);
+    });
+  }
+
+  // A rising, wobbly boing for the wow reaction.
+  boing() {
+    const ctx = this.context();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(170, now);
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.3);
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(28, now);
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.setValueAtTime(48, now);
+    lfoGain.gain.exponentialRampToValueAtTime(12, now + 0.5);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.26, now + 0.02);
+    gain.gain.setValueAtTime(0.26, now + 0.34);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+    osc.connect(gain);
+    gain.connect(this.output(ctx));
+    osc.start(now);
+    osc.stop(now + 0.6);
+    lfo.start(now);
+    lfo.stop(now + 0.6);
+  }
+
+  // A soft ping for a custom text reaction.
+  ping() {
+    const ctx = this.context();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.tone(ctx, now, 1046.5, 0.34, 0.15, 'sine');
+    this.tone(ctx, now, 2093, 0.16, 0.03, 'sine');
+  }
+
+  // Plays the sound that belongs to a reaction as it pops up.
+  reaction(payload) {
+    if (!payload) return;
+    if (payload.kind === 'icon') {
+      if (payload.value === 'thumbs-up') this.pop();
+      else if (payload.value === 'party') this.partyHorn();
+      else if (payload.value === 'laugh') this.chuckle();
+      else if (payload.value === 'wow') this.boing();
+    } else if (payload.kind === 'text') {
+      this.ping();
+    }
+  }
 }

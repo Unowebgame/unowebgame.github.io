@@ -3088,6 +3088,7 @@ export class GameScene extends Phaser.Scene {
     if (payload.kind === 'icon') {
       const def = REACTIONS.find((r) => r.key === payload.value);
       if (!def) return;
+      this.sfx.reaction(payload);
       const gfx = this.add.graphics().setDepth(60);
       gfx.fillStyle(0x0b1f18, 0.55);
       gfx.fillCircle(0, 4, 30);
@@ -3102,6 +3103,7 @@ export class GameScene extends Phaser.Scene {
       const raw = typeof payload.value === 'string' ? payload.value : '';
       const text = raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
       if (!text) return;
+      this.sfx.reaction(payload);
       const label = this.add
         .text(x, y, text, {
           fontFamily: FONT,
