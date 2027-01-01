@@ -2280,13 +2280,14 @@ export class GameScene extends Phaser.Scene {
     const myTurn = !!(state && state.status === 'playing' && state.turn === this.mySeat);
     this.handImages.forEach((img, i) => {
       const selected = myTurn && i === this.selectedIndex;
+      const lifted = selected && this.handDrag && this.handDrag.lifted;
       const playable = myTurn && isPlayable(state, img.cardCode);
       const x = cx + (i - (n - 1) / 2) * spacing;
       let y = handY;
       let scale = handScale;
       if (selected) {
-        y -= handH * 0.16;
-        scale *= 1.06;
+        y -= handH * (lifted ? 0.58 : 0.16);
+        scale *= lifted ? 1.14 : 1.06;
       }
       img.setPosition(x, y).setScale(scale);
       img.setAlpha(myTurn ? (playable ? 1 : 0.55) : 0.9);
@@ -3436,7 +3437,8 @@ export class GameScene extends Phaser.Scene {
       pointerId: pointer ? pointer.id : 0,
       startX: pointer ? pointer.x : 0,
       startY: pointer ? pointer.y : 0,
-      moved: false
+      moved: false,
+      lifted: false
     };
     if (this.selectedIndex !== index) {
       this.selectedIndex = index;
@@ -3453,24 +3455,34 @@ export class GameScene extends Phaser.Scene {
     if (!drag.moved && (Math.abs(dx) > 10 || Math.abs(dy) > 18)) drag.moved = true;
     if (!drag.moved) return;
     const m = this.handMetrics;
-    if (pointer.y < m.handY - m.handH * 1.5 || pointer.y > m.handY + m.handH * 0.9) return;
-    const n = this.handImages.length;
-    if (n === 0) return;
-    let best = this.selectedIndex;
-    let bestD = Infinity;
-    for (let i = 0; i < n; i++) {
-      const img = this.handImages[i];
-      const d = Math.abs(img.x - pointer.x);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
+    // Swiping the card up out of the hand lifts it, ready to be played.
+    const lifted = dy < -Math.max(34, m.handH * 0.5) || pointer.y < m.handY - m.handH * 0.85;
+    let changed = false;
+    if (!!drag.lifted !== lifted) {
+      drag.lifted = lifted;
+      changed = true;
+    }
+    if (pointer.y >= m.handY - m.handH * 1.5 && pointer.y <= m.handY + m.handH * 0.9) {
+      const n = this.handImages.length;
+      if (n > 0) {
+        let best = this.selectedIndex;
+        let bestD = Infinity;
+        for (let i = 0; i < n; i++) {
+          const img = this.handImages[i];
+          const d = Math.abs(img.x - pointer.x);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        if (best !== this.selectedIndex) {
+          this.selectedIndex = best;
+          haptic('tick');
+          changed = true;
+        }
       }
     }
-    if (best !== this.selectedIndex) {
-      this.selectedIndex = best;
-      haptic('tick');
-      this.relayout();
-    }
+    if (changed) this.relayout();
   }
 
   onHandUp(pointer) {
@@ -3478,12 +3490,13 @@ export class GameScene extends Phaser.Scene {
     if (!drag) return;
     if (pointer && drag.pointerId !== pointer.id) return;
     this.handDrag = null;
-    if (!drag.moved) {
-      // A plain tap plays the card under the finger.
+    if (!drag.moved || drag.lifted) {
+      // A tap or a swipe up plays the picked card.
+      this.relayout();
       this.onCardTapped(this.selectedIndex);
       return;
     }
-    // A drag only picks the card; it stays raised where the hand stopped.
+    // A sideways drag only picks the card; it stays raised where the hand stopped.
     this.relayout();
   }
 
